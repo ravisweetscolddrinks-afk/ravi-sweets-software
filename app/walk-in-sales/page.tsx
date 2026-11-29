@@ -13,6 +13,7 @@ import {
 import { db } from "@/lib/firebase";
 import { usePrinter } from "@/context/PrinterContext";
 import { useToast } from "@/components/ToastProvider";
+import CustomDatePicker from "@/components/CustomDatePicker";
 import * as XLSX from "xlsx";
 import {
   ShoppingBag,
@@ -95,7 +96,7 @@ interface StoreOption {
   address?: string;
 }
 
-type DateFilter = "today" | "yesterday" | "this_week" | "last_week" | "this_month" | "all";
+type DateFilter = "today" | "yesterday" | "this_week" | "last_week" | "this_month" | "all" | "custom";
 const PAGE_SIZE = 24;
 
 export default function WalkInSalesPage() {
@@ -131,6 +132,8 @@ export default function WalkInSalesPage() {
   // Filters & Pagination
   const [selectedStoreId, setSelectedStoreId] = useState<string>("all");
   const [dateFilter, setDateFilter] = useState<DateFilter>("today");
+  const [customStartDate, setCustomStartDate] = useState<string>("");
+  const [customEndDate, setCustomEndDate] = useState<string>("");
   const [paymentFilter, setPaymentFilter] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [currentPage, setCurrentPage] = useState<number>(1);
@@ -327,11 +330,24 @@ export default function WalkInSalesPage() {
           const start = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-01`;
           return dateStr >= start;
         }
+        case "custom": {
+          if (!customStartDate && !customEndDate) return true;
+          if (customStartDate && customEndDate) {
+            return dateStr >= customStartDate && dateStr <= customEndDate;
+          }
+          if (customStartDate) {
+            return dateStr >= customStartDate;
+          }
+          if (customEndDate) {
+            return dateStr <= customEndDate;
+          }
+          return true;
+        }
         default:
           return true;
       }
     },
-    []
+    [customStartDate, customEndDate]
   );
 
   // Filtered Sales List
@@ -365,7 +381,7 @@ export default function WalkInSalesPage() {
 
       return true;
     });
-  }, [sales, selectedStoreId, dateFilter, paymentFilter, searchQuery, isDateInRange]);
+  }, [sales, selectedStoreId, dateFilter, customStartDate, customEndDate, paymentFilter, searchQuery, isDateInRange]);
 
   // Paginated Sales
   const totalPages = Math.max(1, Math.ceil(filteredSales.length / PAGE_SIZE));
@@ -648,7 +664,11 @@ export default function WalkInSalesPage() {
       }
 
       const dateStamp = new Date().toISOString().split("T")[0];
-      const fileName = `Ravi_Sweets_WalkIn_Bills_${dateFilter}_${dateStamp}.xlsx`;
+      const rangeTag =
+        dateFilter === "custom"
+          ? `custom_${customStartDate || "start"}_to_${customEndDate || "end"}`
+          : dateFilter;
+      const fileName = `Ravi_Sweets_WalkIn_Bills_${rangeTag}_${dateStamp}.xlsx`;
       XLSX.writeFile(workbook, fileName);
       showToast(`Exported ${filteredSales.length} walk-in bills to Excel!`, "success");
     } catch (err: any) {
@@ -752,6 +772,11 @@ export default function WalkInSalesPage() {
             >
               {filteredSales.length} total
             </span>
+            {dateFilter === "custom" && (customStartDate || customEndDate) && (
+              <span className="px-2 py-0.5 text-xs rounded font-normal font-mono bg-sky-50 text-[#348bdd] border border-sky-200">
+                {customStartDate || "Start"} → {customEndDate || "End"}
+              </span>
+            )}
             <span className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-mono">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
               Live Sync
@@ -837,6 +862,7 @@ export default function WalkInSalesPage() {
                 { id: "this_week", label: "This Week" },
                 { id: "this_month", label: "This Month" },
                 { id: "all", label: "All Time" },
+                { id: "custom", label: "Custom Range" },
               ] as { id: DateFilter; label: string }[]
             ).map((f) => (
               <button
@@ -844,10 +870,15 @@ export default function WalkInSalesPage() {
                 onClick={() => {
                   setDateFilter(f.id);
                   setCurrentPage(1);
+                  if (f.id === "custom" && !customStartDate && !customEndDate) {
+                    const todayStr = new Date().toISOString().split("T")[0];
+                    setCustomStartDate(todayStr);
+                    setCustomEndDate(todayStr);
+                  }
                 }}
                 className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors cursor-pointer ${
                   dateFilter === f.id
-                    ? "bg-[#348bdd] text-white shadow-2xs"
+                    ? "bg-[#348bdd] text-white shadow-2xs font-semibold"
                     : "text-slate-600 hover:bg-slate-100"
                 }`}
               >
@@ -855,6 +886,48 @@ export default function WalkInSalesPage() {
               </button>
             ))}
           </div>
+
+          {/* Custom Date Range Picker Inputs */}
+          {dateFilter === "custom" && (
+            <div className="flex items-center gap-1.5 bg-white border border-slate-200 px-2 py-0.5 rounded-lg shadow-2xs text-xs animate-in fade-in duration-150">
+              <Calendar size={13} className="text-[#348bdd] shrink-0" />
+              <span className="text-[10px] text-slate-400 font-medium uppercase tracking-wider">From</span>
+              <CustomDatePicker
+                value={customStartDate}
+                onChange={(val) => {
+                  setCustomStartDate(val);
+                  setCurrentPage(1);
+                }}
+                compact
+                placeholder="Start Date"
+              />
+              <span className="text-slate-300">→</span>
+              <span className="text-[10px] text-slate-400 font-medium uppercase tracking-wider">To</span>
+              <CustomDatePicker
+                value={customEndDate}
+                onChange={(val) => {
+                  setCustomEndDate(val);
+                  setCurrentPage(1);
+                }}
+                compact
+                placeholder="End Date"
+              />
+              {(customStartDate || customEndDate) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomStartDate("");
+                    setCustomEndDate("");
+                    setCurrentPage(1);
+                  }}
+                  className="p-1 rounded text-slate-400 hover:text-slate-600 hover:bg-slate-100 cursor-pointer"
+                  title="Clear custom range"
+                >
+                  <X size={12} />
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Payment Filter */}
           <select
@@ -870,7 +943,7 @@ export default function WalkInSalesPage() {
             <option value="UPI">UPI</option>
             <option value="Card">Card</option>
             <option value="Split">Split</option>
-            <option value="Credit">Credit (Due/Partial)</option>
+            <option value="Credit">Unpaid / Credit (Due/Partial)</option>
           </select>
 
           {/* Search Box */}
@@ -1069,10 +1142,10 @@ export default function WalkInSalesPage() {
                         >
                           {sale.paymentMethod === "Credit"
                             ? sale.paymentStatus === "Unpaid"
-                              ? "Credit (Unpaid)"
+                              ? "Unpaid"
                               : sale.paymentStatus === "Partial"
-                              ? "Credit (Partial)"
-                              : "Credit (Done)"
+                              ? "Partial Paid"
+                              : "Paid"
                             : sale.paymentMethod}
                         </span>
                       </td>
@@ -1289,7 +1362,7 @@ export default function WalkInSalesPage() {
                     </div>
                     {viewingSale.balanceAmount !== undefined && Number(viewingSale.balanceAmount) > 0 && (
                       <div className="flex justify-between text-rose-700 text-xs font-bold pt-1 border-t border-rose-100">
-                        <span>Balance Due (Credit):</span>
+                        <span>Balance Due (Unpaid):</span>
                         <span className="font-mono">₹{Number(viewingSale.balanceAmount).toFixed(2)}</span>
                       </div>
                     )}

@@ -212,7 +212,7 @@ export default function PosBillingPage() {
   const [isWeightModalOpen, setIsWeightModalOpen] = useState<boolean>(false);
   const [weightModalProduct, setWeightModalProduct] = useState<ProductCatalogItem | null>(null);
   const [editingLineId, setEditingLineId] = useState<string | null>(null);
-  const [weightInput, setWeightInput] = useState<number | string>(1);
+  const [weightInput, setWeightInput] = useState<number | string>("");
   const [amountInput, setAmountInput] = useState<number | string>("");
 
   // Customer Form
@@ -602,8 +602,8 @@ export default function PosBillingPage() {
       // Open weight modal for custom KG/Litre input
       setEditingLineId(null);
       setWeightModalProduct(product);
-      setWeightInput(1);
-      setAmountInput(product.amount);
+      setWeightInput("");
+      setAmountInput("");
       setIsWeightModalOpen(true);
       setProductSearch("");
       setSearchBarcode("");
@@ -754,8 +754,8 @@ export default function PosBillingPage() {
         // No quantity provided: open weight customization modal
         setEditingLineId(null);
         setWeightModalProduct(matched);
-        setWeightInput(1);
-        setAmountInput(matched.amount);
+        setWeightInput("");
+        setAmountInput("");
         setIsWeightModalOpen(true);
         setSearchBarcode("");
         setProductSearch("");
@@ -1066,9 +1066,9 @@ export default function PosBillingPage() {
     }
 
     if (paymentMode === "Credit") {
-      // Validate customer selection for credit billing
+      // Validate customer selection for unpaid billing
       if (!selectedCustomerId && (!currentCustomer || currentCustomer.name === "Walk-In Customer")) {
-        showToast("Please select or add a Customer for Credit billing to track outstanding balance", "error");
+        showToast("Please select or add a Customer for Unpaid billing to track outstanding balance", "error");
         setIsAddCustomerOpen(true);
         return;
       }
@@ -1160,8 +1160,8 @@ export default function PosBillingPage() {
                   date: recordDateObj.toISOString(),
                   note: isCredit
                     ? numBalance === 0
-                      ? "Credit Bill Full Settlement"
-                      : `Credit Bill Partial Payment (Balance Due: ₹${numBalance})`
+                      ? "Unpaid Bill Full Settlement"
+                      : `Unpaid Bill Partial Payment (Balance Due: ₹${numBalance})`
                     : "POS Counter Full Payment",
                 },
               ]
@@ -1171,7 +1171,7 @@ export default function PosBillingPage() {
         deliveryDate: dateStr,
         deliveryTime: timeStr,
         packingDescription: isCredit
-          ? `Walk-In POS Credit Bill (${paymentStatus}) - Balance Due: ₹${numBalance}`
+          ? `Walk-In POS Unpaid Bill (${paymentStatus}) - Balance Due: ₹${numBalance}`
           : "Walk-In POS Immediate Counter Takeaway",
         createdAt: isToday ? serverTimestamp() : Timestamp.fromDate(recordDateObj),
       };
@@ -1220,7 +1220,7 @@ export default function PosBillingPage() {
 
       if (isCredit) {
         showToast(
-          `Bill #${billNumber} saved as Credit (${paymentStatus})! Due: ₹${numBalance}`,
+          `Bill #${billNumber} saved as Unpaid (${paymentStatus})! Due: ₹${numBalance}`,
           "success"
         );
       } else {
@@ -1272,8 +1272,8 @@ export default function PosBillingPage() {
         paymentStatus,
         paymentMethod: isCredit
           ? numReceived > 0
-            ? `Credit (${creditPartialMode})`
-            : "Credit"
+            ? `Unpaid (${creditPartialMode})`
+            : "Unpaid"
           : paymentMode,
         splitDetails:
           paymentMode === "Split"
@@ -1610,37 +1610,71 @@ export default function PosBillingPage() {
         </div>
 
         {/* Right Side: Cart Register & Tender Settlement */}
-        <div className="w-96 lg:w-[420px] bg-white flex flex-col shrink-0 shadow-lg border-l border-slate-200">
-          {/* Customer Selection Banner (Optional) */}
-          <div className="p-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
-            <div className="flex-1 flex items-center gap-2">
-              <User size={15} className="text-slate-500 shrink-0" />
-              <select
-                value={selectedCustomerId}
-                onChange={(e) => setSelectedCustomerId(e.target.value)}
-                className="w-full bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs text-slate-800 font-medium focus:outline-none focus:ring-1 focus:ring-[#348bdd] cursor-pointer"
+        <div className="w-96 lg:w-[420px] bg-white flex flex-col h-full shrink-0 shadow-lg border-l border-slate-200 overflow-hidden">
+          {/* Customer Selection Banner */}
+          <div
+            className={`p-3 border-b transition-colors flex flex-col gap-1.5 shrink-0 ${
+              paymentMode === "Credit"
+                ? "bg-rose-50/60 border-rose-200"
+                : "bg-slate-50 border-slate-200"
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex-1 flex items-center gap-2 min-w-0">
+                <User
+                  size={15}
+                  className={`shrink-0 ${
+                    paymentMode === "Credit" ? "text-rose-600" : "text-slate-500"
+                  }`}
+                />
+                <select
+                  value={selectedCustomerId}
+                  onChange={(e) => setSelectedCustomerId(e.target.value)}
+                  className={`w-full bg-white border rounded-lg px-2 py-1 text-xs font-medium focus:outline-none focus:ring-1 cursor-pointer truncate ${
+                    paymentMode === "Credit"
+                      ? "border-rose-300 text-slate-900 focus:ring-rose-400 font-semibold"
+                      : "border-slate-200 text-slate-800 focus:ring-[#348bdd]"
+                  }`}
+                >
+                  <option value="">Walk-In Customer (Default)</option>
+                  {customers.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} {c.phone ? `(${c.phone})` : ""} • ID: #{c.id.slice(-6).toUpperCase()}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <button
+                onClick={() => setIsAddCustomerOpen(true)}
+                className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-medium flex items-center gap-1 cursor-pointer shadow-2xs shrink-0"
+                title="Add New Customer"
               >
-                <option value="">Walk-In Customer (Default)</option>
-                {customers.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} {c.phone ? `(${c.phone})` : ""}
-                  </option>
-                ))}
-              </select>
+                <Plus size={12} />
+                <span>New</span>
+              </button>
             </div>
 
-            <button
-              onClick={() => setIsAddCustomerOpen(true)}
-              className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-medium flex items-center gap-1 cursor-pointer shadow-2xs shrink-0"
-              title="Add New Customer"
-            >
-              <Plus size={12} />
-              <span>New</span>
-            </button>
+            {/* Prominent Customer ID Bar */}
+            {selectedCustomerId && currentCustomer && currentCustomer.name !== "Walk-In Customer" && (
+              <div className="flex items-center justify-between px-2.5 py-1 bg-white rounded-lg border border-slate-200/90 text-xs shadow-2xs font-mono">
+                <div className="flex items-center gap-1.5 truncate">
+                  <span className="text-[10px] text-slate-400 font-sans uppercase font-medium">Cust ID:</span>
+                  <span className="font-bold text-[#348bdd]">#{currentCustomer.id.slice(-6).toUpperCase()}</span>
+                  <span className="text-slate-300">•</span>
+                  <span className="font-sans text-slate-800 font-medium truncate">{currentCustomer.name}</span>
+                </div>
+                {currentCustomer.phone && (
+                  <span className="text-[11px] text-slate-500 shrink-0">{currentCustomer.phone}</span>
+                )}
+              </div>
+            )}
           </div>
 
-          {/* Cart Items List */}
-          <div className="flex-1 overflow-y-auto p-3 divide-y divide-slate-100">
+          {/* Unified Middle Scrollable Area: Cart Items + Financial Summary & Payment */}
+          <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-200/80">
+            {/* Cart Items List */}
+            <div className="p-3 divide-y divide-slate-100 min-h-[90px]">
             {cart.length === 0 ? (
               <div className="h-full flex flex-col items-center justify-center text-slate-400 gap-2 p-6">
                 <ShoppingCart size={32} className="text-slate-300 stroke-[1.5]" />
@@ -1723,10 +1757,10 @@ export default function PosBillingPage() {
                 );
               })
             )}
-          </div>
+            </div>
 
-          {/* Cart Financial Summary & Payment */}
-          <div className="p-4 border-t border-slate-200 bg-slate-50/80 space-y-3 shrink-0">
+            {/* Cart Financial Summary & Payment */}
+            <div className="p-4 bg-slate-50/80 space-y-3">
             {/* Additional Attachments Accordion */}
             <div className="border border-slate-200 rounded-xl overflow-hidden bg-white shadow-2xs">
               <button
@@ -1924,7 +1958,7 @@ export default function PosBillingPage() {
                 <span>Payment Method</span>
                 {paymentMode === "Credit" && (
                   <span className="text-[10px] text-rose-600 font-bold font-mono">
-                    Credit / Due Mode
+                    Unpaid Mode
                   </span>
                 )}
               </div>
@@ -1957,7 +1991,7 @@ export default function PosBillingPage() {
                         className={paymentMode === "Credit" ? "text-rose-600" : "text-slate-500"}
                       />
                     )}
-                    <span>{mode}</span>
+                    <span>{mode === "Credit" ? "Unpaid" : mode}</span>
                   </button>
                 ))}
               </div>
@@ -1966,22 +2000,27 @@ export default function PosBillingPage() {
             {/* Credit / Partial Payment Details Box */}
             {paymentMode === "Credit" && (
               <div className="p-3 rounded-xl border border-rose-200 bg-rose-50/40 space-y-2.5 animate-in fade-in duration-150">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-1.5 pb-2 border-b border-rose-200/60">
                   <div className="flex items-center gap-1.5 text-rose-800 font-semibold text-xs">
                     <Clock size={13} className="text-rose-600" />
-                    <span>Credit / Outstanding Details</span>
+                    <span>Unpaid Bill Details</span>
                   </div>
-                  <span
-                    className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border ${
-                      creditCalculations.numReceived === 0
-                        ? "bg-rose-100 text-rose-800 border-rose-300"
-                        : creditCalculations.numBalance === 0
-                        ? "bg-emerald-100 text-emerald-800 border-emerald-300"
-                        : "bg-amber-100 text-amber-800 border-amber-300"
-                    }`}
-                  >
-                    {creditCalculations.statusLabel}
-                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-mono text-[10px] bg-white px-2 py-0.5 rounded border border-rose-200 text-slate-700 shadow-2xs font-medium">
+                      Bill ID: <span className="text-slate-900 font-bold">#{activeDraftId ? (draftedBills.find(d => d.id === activeDraftId)?.billNumber || activeDraftId.slice(-6).toUpperCase()) : generateNumericBillNumber(billingDate)}</span>
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border ${
+                        creditCalculations.numReceived === 0
+                          ? "bg-rose-100 text-rose-800 border-rose-300"
+                          : creditCalculations.numBalance === 0
+                          ? "bg-emerald-100 text-emerald-800 border-emerald-300"
+                          : "bg-amber-100 text-amber-800 border-amber-300"
+                      }`}
+                    >
+                      {creditCalculations.statusLabel}
+                    </span>
+                  </div>
                 </div>
 
                 {/* Amount Received Input & Quick Chips */}
@@ -2085,17 +2124,44 @@ export default function PosBillingPage() {
                     <span className="font-bold">₹{creditCalculations.numReceived.toFixed(2)}</span>
                   </div>
                   <div className="flex justify-between text-rose-700 text-xs pt-1 border-t border-slate-100 font-extrabold">
-                    <span>Balance Due (Credit):</span>
+                    <span>Balance Due (Unpaid):</span>
                     <span>₹{creditCalculations.numBalance.toFixed(2)}</span>
                   </div>
                 </div>
 
-                {/* Customer Alert Reminder */}
-                {(!selectedCustomerId || currentCustomer?.name === "Walk-In Customer") && (
+                {/* Customer Account / ID Card & Alert */}
+                {selectedCustomerId && currentCustomer && currentCustomer.name !== "Walk-In Customer" ? (
+                  <div className="p-2.5 rounded-lg bg-white border border-rose-200 text-xs shadow-2xs flex items-center justify-between">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <div className="w-7 h-7 rounded-lg bg-rose-50 text-rose-600 border border-rose-100 flex items-center justify-center shrink-0">
+                        <User size={14} />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="font-semibold text-slate-900 truncate">{currentCustomer.name}</span>
+                          <span className="px-1.5 py-0.2 rounded bg-rose-50 text-rose-700 border border-rose-200 font-mono text-[10px] shrink-0 font-bold">
+                            Cust ID: #{currentCustomer.id.slice(-6).toUpperCase()}
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-slate-500 font-mono truncate">
+                          {currentCustomer.phone || "No phone"} {currentCustomer.city ? `• ${currentCustomer.city}` : ""}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedCustomerId("")}
+                      className="text-[10px] text-slate-500 hover:text-rose-600 px-2 py-0.5 rounded border border-slate-200 hover:bg-slate-50 shrink-0 cursor-pointer font-medium"
+                      title="Select another customer"
+                    >
+                      Change
+                    </button>
+                  </div>
+                ) : (
                   <div className="flex items-center justify-between p-2 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
                     <div className="flex items-center gap-1.5 pr-1">
                       <AlertCircle size={13} className="text-amber-600 shrink-0" />
-                      <span>Select a Customer to track credit dues.</span>
+                      <span>Select a Customer to link and track unpaid dues.</span>
                     </div>
                     <button
                       type="button"
@@ -2108,52 +2174,74 @@ export default function PosBillingPage() {
                 )}
               </div>
             )}
-
-            {/* Action Buttons: Draft & Settle */}
-            <div className="grid grid-cols-5 gap-2 pt-2 border-t border-slate-200/80">
-              <button
-                type="button"
-                onClick={handleDraftBill}
-                disabled={cart.length === 0}
-                className="col-span-2 py-2.5 px-3 rounded-md border bg-white hover:bg-slate-50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed font-medium text-xs cursor-pointer shadow-2xs flex items-center justify-center gap-1.5"
-                style={{
-                  borderColor: "var(--color-border-base)",
-                  color: "var(--color-text-secondary)",
-                }}
-              >
-                <FolderOpen size={14} className="text-amber-500" />
-                <span>Draft Bill</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleSettleBill}
-                disabled={isSubmitting || cart.length === 0}
-                className={`col-span-3 py-2.5 px-3 rounded-md text-white transition-all hover:brightness-105 active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed font-medium text-xs cursor-pointer shadow-xs flex items-center justify-center gap-2 ${
-                  paymentMode === "Credit" ? "bg-rose-600 hover:bg-rose-700" : ""
-                }`}
-                style={paymentMode !== "Credit" ? { backgroundColor: "var(--color-brand-primary)" } : undefined}
-              >
-                {isSubmitting ? (
-                  <>
-                    <Loader2 size={14} className="animate-spin" />
-                    <span>Settling...</span>
-                  </>
-                ) : (
-                  <>
-                    <CheckCircle2 size={15} />
-                    <span>
-                      {paymentMode === "Credit"
-                        ? creditCalculations.numReceived === 0
-                          ? "Save Credit (Unpaid)"
-                          : `Settle Partial (₹${creditCalculations.numReceived})`
-                        : "Settle Bill"}
-                    </span>
-                  </>
-                )}
-              </button>
-            </div>
           </div>
+        </div>
+
+        {/* Fixed Bottom Action Footer - ALWAYS VISIBLE, NEVER CUT OFF */}
+        <div className="p-3 bg-white border-t border-slate-200 shrink-0 shadow-[0_-4px_12px_rgba(0,0,0,0.06)] z-10 space-y-2">
+          <div className="flex items-center justify-between text-xs px-1">
+            <span className="text-slate-500 font-medium">
+              {paymentMode === "Credit" ? (
+                <span className="text-rose-600 font-semibold font-mono">
+                  {creditCalculations.numBalance > 0
+                    ? `Balance Due: ₹${creditCalculations.numBalance.toFixed(2)}`
+                    : "Fully Settled"}
+                </span>
+              ) : (
+                <span>
+                  Total ({cart.length} {cart.length === 1 ? "item" : "items"}):
+                </span>
+              )}
+            </span>
+            <span className="text-base font-bold text-slate-900 font-mono">
+              ₹{financials.grandTotal}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-5 gap-2">
+            <button
+              type="button"
+              onClick={handleDraftBill}
+              disabled={cart.length === 0}
+              className="col-span-2 py-2.5 px-3 rounded-md border bg-white hover:bg-slate-50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed font-medium text-xs cursor-pointer shadow-2xs flex items-center justify-center gap-1.5"
+              style={{
+                borderColor: "var(--color-border-base)",
+                color: "var(--color-text-secondary)",
+              }}
+            >
+              <FolderOpen size={14} className="text-amber-500" />
+              <span>Draft Bill</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleSettleBill}
+              disabled={isSubmitting || cart.length === 0}
+              className={`col-span-3 py-2.5 px-3 rounded-md text-white transition-all hover:brightness-105 active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed font-medium text-xs cursor-pointer shadow-xs flex items-center justify-center gap-2 ${
+                paymentMode === "Credit" ? "bg-rose-600 hover:bg-rose-700" : ""
+              }`}
+              style={paymentMode !== "Credit" ? { backgroundColor: "var(--color-brand-primary)" } : undefined}
+            >
+              {isSubmitting ? (
+                <>
+                  <Loader2 size={14} className="animate-spin" />
+                  <span>Settling...</span>
+                </>
+              ) : (
+                <>
+                  <CheckCircle2 size={15} />
+                  <span>
+                    {paymentMode === "Credit"
+                      ? creditCalculations.numReceived === 0
+                        ? "Save Unpaid Bill"
+                        : `Settle Partial (₹${creditCalculations.numReceived})`
+                      : "Settle Bill"}
+                  </span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
         </div>
       </div>
 
