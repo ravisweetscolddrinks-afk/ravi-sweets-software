@@ -856,8 +856,8 @@ export default function OrdersPage() {
       // Open weight modal for custom KG/Litre input
       setEditingWeightLineId(null);
       setWeightModalProduct(product);
-      setWeightInput(1); // default 1 KG
-      setAmountInput(product.amount); // 1 * rate
+      setWeightInput(""); // keep empty by default as requested
+      setAmountInput(""); // keep empty by default
       setMfgDescInput("");
       setProductCatalogSearch("");
     } else {

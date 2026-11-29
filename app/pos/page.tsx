@@ -2301,12 +2301,15 @@ export default function PosBillingPage() {
                 type="number"
                 step="any"
                 min="0.01"
+                placeholder={`Enter weight in ${weightModalProduct.unit}...`}
                 value={weightInput}
                 onChange={(e) => {
                   const val = e.target.value;
                   setWeightInput(val);
                   if (val !== "" && Number(val) > 0) {
                     setAmountInput(Number((Number(val) * weightModalProduct.amount).toFixed(2)));
+                  } else {
+                    setAmountInput("");
                   }
                 }}
                 onWheel={(e) => e.currentTarget.blur()}
@@ -2342,12 +2345,15 @@ export default function PosBillingPage() {
                 type="number"
                 step="any"
                 min="1"
+                placeholder="Auto amount or type to calculate weight..."
                 value={amountInput}
                 onChange={(e) => {
                   const amt = e.target.value;
                   setAmountInput(amt);
                   if (amt !== "" && Number(amt) > 0) {
                     setWeightInput(Number((Number(amt) / weightModalProduct.amount).toFixed(3)));
+                  } else {
+                    setWeightInput("");
                   }
                 }}
                 onWheel={(e) => e.currentTarget.blur()}
@@ -2367,7 +2373,8 @@ export default function PosBillingPage() {
               <button
                 type="button"
                 onClick={handleConfirmWeightItem}
-                className="px-4 py-1.5 rounded-lg bg-[#348bdd] hover:bg-[#2b7bc4] text-white text-xs font-semibold cursor-pointer shadow-2xs"
+                disabled={weightInput === "" || Number(weightInput) <= 0}
+                className="px-4 py-1.5 rounded-lg bg-[#348bdd] hover:bg-[#2b7bc4] text-white text-xs font-semibold cursor-pointer shadow-2xs disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {editingLineId ? "Update Weight" : "Add to Bill"}
               </button>

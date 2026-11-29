@@ -50,6 +50,8 @@ import {
   AlertCircle,
   FileUp,
   Scale,
+  LayoutGrid,
+  List,
 } from "lucide-react";
 
 export interface ProductItem {
@@ -120,6 +122,7 @@ export default function ProductsPage() {
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [viewMode, setViewMode] = useState<"card" | "table">("card");
 
   // Dynamic dropdown collections
   const [categories, setCategories] = useState<DropdownItem[]>([]);
@@ -365,6 +368,22 @@ export default function ProductsPage() {
         return new Set(paginatedProducts.map((p) => p.id));
       }
     });
+  };
+
+  // Toggle Favourite Status
+  const handleToggleFavorite = async (e: React.MouseEvent, productId: string, currentFav?: boolean) => {
+    e.stopPropagation();
+    try {
+      await updateDoc(doc(db, "products", productId), {
+        isFavourite: !currentFav,
+      });
+      setProducts((prev) =>
+        prev.map((p) => (p.id === productId ? { ...p, isFavourite: !currentFav } : p))
+      );
+      showToast(!currentFav ? "Pinned to favourites ⭐" : "Removed from favourites", "info");
+    } catch (err: any) {
+      showToast("Failed to update favourite: " + err.message, "error");
+    }
   };
 
   // Open drawer for Add - NO preselected defaults!
@@ -1238,10 +1257,40 @@ export default function ProductsPage() {
         </div>
 
         <div
-          className="text-xs self-end sm:self-center shrink-0"
+          className="text-xs self-end sm:self-center shrink-0 flex items-center gap-3"
           style={{ color: "var(--color-text-muted)" }}
         >
-          Showing {paginatedProducts.length} of {filteredProducts.length} (Limit: 24/page)
+          <span>Showing {paginatedProducts.length} of {filteredProducts.length} (Limit: 24/page)</span>
+
+          {/* View Mode Switcher */}
+          <div className="flex items-center p-0.5 rounded-lg border border-slate-200 bg-slate-50">
+            <button
+              type="button"
+              onClick={() => setViewMode("card")}
+              className={`p-1.5 rounded-md flex items-center gap-1 text-xs font-medium transition-all cursor-pointer ${
+                viewMode === "card"
+                  ? "bg-white text-[#348bdd] shadow-2xs font-semibold"
+                  : "text-slate-500 hover:text-slate-800"
+              }`}
+              title="Card View"
+            >
+              <LayoutGrid size={14} />
+              <span className="hidden sm:inline text-[11px]">Cards</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode("table")}
+              className={`p-1.5 rounded-md flex items-center gap-1 text-xs font-medium transition-all cursor-pointer ${
+                viewMode === "table"
+                  ? "bg-white text-[#348bdd] shadow-2xs font-semibold"
+                  : "text-slate-500 hover:text-slate-800"
+              }`}
+              title="Table View"
+            >
+              <List size={14} />
+              <span className="hidden sm:inline text-[11px]">Table</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -1295,6 +1344,203 @@ export default function ProductsPage() {
                 <span>Add Product Now</span>
               </button>
             )}
+          </div>
+        ) : viewMode === "card" ? (
+          /* Card Type UI */
+          <div className="p-4 sm:p-5 flex flex-col gap-4">
+            {/* Top Bulk Selection Strip */}
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100 text-xs">
+              <label className="flex items-center gap-2 cursor-pointer text-slate-700 select-none">
+                <input
+                  type="checkbox"
+                  checked={
+                    paginatedProducts.length > 0 &&
+                    paginatedProducts.every((p) => selectedIds.has(p.id))
+                  }
+                  onChange={handleToggleSelectAll}
+                  className="rounded border-slate-300 text-[#348bdd] focus:ring-0 cursor-pointer h-4 w-4"
+                />
+                <span className="font-medium text-xs">
+                  Select All on Page ({paginatedProducts.length})
+                </span>
+              </label>
+
+              {selectedIds.size > 0 && (
+                <div className="flex items-center gap-2">
+                  <span className="px-2 py-0.5 rounded-full bg-blue-50 text-[#348bdd] text-[11px] font-mono font-medium border border-blue-200">
+                    {selectedIds.size} selected
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedIds(new Set())}
+                    className="text-[11px] text-slate-400 hover:text-slate-600 underline cursor-pointer"
+                  >
+                    Clear selection
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Product Cards Grid */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
+              {paginatedProducts.map((p) => {
+                const isSelected = selectedIds.has(p.id);
+                return (
+                  <div
+                    key={p.id}
+                    className={`bg-white rounded-xl border transition-all duration-200 flex flex-col justify-between overflow-hidden group hover:shadow-md hover:border-[#348bdd]/60 relative ${
+                      isSelected
+                        ? "border-[#348bdd] ring-1 ring-[#348bdd] bg-blue-50/10 shadow-sm"
+                        : "border-slate-200/90 shadow-2xs"
+                    }`}
+                  >
+                    {/* Card Top: Image Area */}
+                    <div className="relative w-full aspect-square bg-slate-50/80 border-b border-slate-100 flex items-center justify-center overflow-hidden p-2">
+                      <img
+                        src={p.imageUrl || "/logo.png"}
+                        alt={p.name}
+                        className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
+                        onError={(e) => {
+                          (e.target as HTMLImageElement).src = "/logo.png";
+                        }}
+                      />
+
+                      {/* Top Left: Checkbox + Category */}
+                      <div className="absolute top-2 left-2 flex items-center gap-1.5 z-10">
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={() => handleToggleSelectRow(p.id)}
+                          className="rounded border-slate-300 text-[#348bdd] focus:ring-0 cursor-pointer h-4 w-4 bg-white/95 shadow-xs"
+                          title="Select product"
+                        />
+                        {p.categoryName && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-white/90 backdrop-blur-xs text-slate-700 border border-slate-200/80 shadow-2xs truncate max-w-[110px]">
+                            {p.categoryName}
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Top Right: Favourite & Worksheet */}
+                      <div className="absolute top-2 right-2 flex items-center gap-1 z-10">
+                        <button
+                          type="button"
+                          onClick={(e) => handleToggleFavorite(e, p.id, p.isFavourite)}
+                          title={p.isFavourite ? "Remove from favourites" : "Pin to favourites"}
+                          className={`p-1.5 rounded-full transition-all backdrop-blur-xs cursor-pointer ${
+                            p.isFavourite
+                              ? "bg-amber-500/15 text-amber-500 border border-amber-400/40 shadow-2xs"
+                              : "bg-white/90 text-slate-300 hover:text-amber-500 hover:bg-white shadow-2xs opacity-0 group-hover:opacity-100 border border-slate-200/60"
+                          }`}
+                        >
+                          <Star
+                            size={12}
+                            className={p.isFavourite ? "fill-amber-500 stroke-amber-500" : "stroke-current"}
+                          />
+                        </button>
+                        {p.showInWorksheet && (
+                          <span
+                            className="p-1 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-emerald-600 backdrop-blur-xs shadow-2xs"
+                            title="Included in Worksheet"
+                          >
+                            <FileSpreadsheet size={12} />
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Quick View Button on Image Hover */}
+                      <button
+                        type="button"
+                        onClick={() => setViewingProduct(p)}
+                        className="absolute bottom-2 right-2 px-2 py-1 rounded-lg bg-white/90 hover:bg-white text-slate-700 text-[10px] font-medium shadow-sm border border-slate-200/80 opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1 cursor-pointer"
+                        title="View Details"
+                      >
+                        <Eye size={11} className="text-[#348bdd]" />
+                        <span>View</span>
+                      </button>
+                    </div>
+
+                    {/* Card Body */}
+                    <div className="p-3.5 flex-1 flex flex-col justify-between gap-3">
+                      <div className="space-y-1.5">
+                        <h3
+                          className="font-semibold text-xs text-slate-900 group-hover:text-[#348bdd] transition-colors line-clamp-2 leading-tight"
+                          title={p.name}
+                        >
+                          {p.name}
+                        </h3>
+
+                        {/* Barcode & Short Code Badges */}
+                        <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
+                          {p.shortCode && (
+                            <span
+                              className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200/70"
+                              title="Short Code"
+                            >
+                              #{p.shortCode}
+                            </span>
+                          )}
+                          {p.barcode && (
+                            <span
+                              className="px-1.5 py-0.5 rounded bg-blue-50 text-[#348bdd] border border-blue-100 flex items-center gap-1"
+                              title="Barcode"
+                            >
+                              <Barcode size={10} />
+                              <span>{p.barcode}</span>
+                            </span>
+                          )}
+                        </div>
+
+                        {/* Manufacturing & Packing Mapping */}
+                        {(p.manufacturingUnitName || p.packingUnitName) && (
+                          <div className="text-[10px] text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-0.5 pt-0.5 font-mono">
+                            {p.manufacturingUnitName && (
+                              <span className="truncate" title={`Manufacturing: ${p.manufacturingUnitName}`}>
+                                🏭 {p.manufacturingUnitName}
+                              </span>
+                            )}
+                            {p.packingUnitName && (
+                              <span className="truncate" title={`Packing: ${p.packingUnitName}`}>
+                                📦 {p.packingUnitName}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Card Footer: Price & Action Buttons */}
+                      <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2">
+                        <div className="flex items-baseline gap-1">
+                          <span className="text-base font-bold text-slate-900 font-mono">
+                            ₹{Number(p.amount || 0).toFixed(2)}
+                          </span>
+                          <span className="text-[11px] text-slate-400 font-mono">
+                            /{p.unit || "piece"}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-1">
+                          <button
+                            onClick={() => handleOpenEdit(p)}
+                            className="p-1.5 rounded-lg bg-slate-50 hover:bg-amber-50 text-slate-500 hover:text-amber-600 border border-slate-200/80 transition-colors cursor-pointer shadow-2xs"
+                            title="Edit Product"
+                          >
+                            <Edit2 size={13} />
+                          </button>
+                          <button
+                            onClick={() => setDeletingProduct(p)}
+                            className="p-1.5 rounded-lg bg-slate-50 hover:bg-rose-50 text-slate-500 hover:text-rose-600 border border-slate-200/80 transition-colors cursor-pointer shadow-2xs"
+                            title="Delete Product"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         ) : (
           <div className="overflow-x-auto border-t" style={{ borderColor: "var(--color-border-base)" }}>

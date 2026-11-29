@@ -188,7 +188,7 @@ export default function QuotationsPage() {
   // Weight Modal State
   const [isWeightModalOpen, setIsWeightModalOpen] = useState<boolean>(false);
   const [weightModalProduct, setWeightModalProduct] = useState<CatalogProduct | null>(null);
-  const [weightInput, setWeightInput] = useState<number | string>(1);
+  const [weightInput, setWeightInput] = useState<number | string>("");
   const [amountInput, setAmountInput] = useState<number | string>("");
 
   // 4. View Details Modal & Print State
@@ -408,8 +408,8 @@ export default function QuotationsPage() {
   const handleCatalogItemClick = (product: CatalogProduct) => {
     if (isWeightProduct(product.unit)) {
       setWeightModalProduct(product);
-      setWeightInput(1);
-      setAmountInput(product.amount);
+      setWeightInput("");
+      setAmountInput("");
       setIsWeightModalOpen(true);
     } else {
       // Piece based: increment if exists, else add new
