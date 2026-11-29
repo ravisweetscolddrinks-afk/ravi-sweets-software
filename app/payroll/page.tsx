@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useMemo, useCallback } from "react";
+import Link from "next/link";
 import {
   collection,
   doc,
@@ -40,8 +41,17 @@ import {
   RotateCw,
   Sparkles,
   ShieldCheck,
-  Building
+  Building,
+  QrCode,
+  MapPin,
+  Navigation,
+  Camera,
+  ExternalLink,
 } from "lucide-react";
+import {
+  AttendanceScanSettings,
+  defaultAttendanceScanSettings,
+} from "@/types/attendance_settings";
 
 export interface EmployeeItem {
   id: string;
@@ -87,8 +97,13 @@ export interface EmployeePayrollRow {
 export default function PayrollPage() {
   const { showToast } = useToast();
 
-  // Active Tab: "overview" (Employee Payroll List) or "calculation" (Salary Calculation & Rules)
-  const [activeTab, setActiveTab] = useState<"overview" | "calculation">("overview");
+  // Active Tab: "overview" (Employee Payroll List), "calculation" (Salary Rules), or "scan_settings"
+  const [activeTab, setActiveTab] = useState<"overview" | "calculation" | "scan_settings">("overview");
+
+  // Scan Attendance Settings State
+  const [scanSettings, setScanSettings] = useState<AttendanceScanSettings>(defaultAttendanceScanSettings);
+  const [isSavingScanSettings, setIsSavingScanSettings] = useState<boolean>(false);
+  const [isLocating, setIsLocating] = useState<boolean>(false);
 
   // Selected Month & Year (defaults to current month)
   const today = new Date();
@@ -208,6 +223,29 @@ export default function PayrollPage() {
     };
     fetchSettings();
   }, [actualDaysInMonth]);
+
+  // 2b. Load Attendance Scan Settings from Firestore
+  useEffect(() => {
+    const unsub = onSnapshot(
+      doc(db, "settings", "attendance_scan_settings"),
+      (snap) => {
+        if (snap.exists()) {
+          const d = snap.data();
+          setScanSettings({
+            enableLocationValidation: d.enableLocationValidation ?? true,
+            enableProfilePicValidation: d.enableProfilePicValidation ?? true,
+            workplaceLatitude: Number(d.workplaceLatitude) || 15.8234,
+            workplaceLongitude: Number(d.workplaceLongitude) || 80.3541,
+            allowedRadiusMeters: Number(d.allowedRadiusMeters) || 150,
+            workplaceName: d.workplaceName || "Ravi Sweets Chirala Store",
+            faceSimilarityThreshold: Number(d.faceSimilarityThreshold) || Number(d.similarityThreshold) || 70,
+          });
+        }
+      },
+      (err) => console.warn("Error fetching attendance scan settings:", err)
+    );
+    return () => unsub();
+  }, []);
 
   // 3. Fetch Monthly Attendance Records for the Selected Month / Date Range
   const fetchMonthAttendance = useCallback(async () => {
@@ -366,6 +404,58 @@ export default function PayrollPage() {
     } finally {
       setIsSavingSettings(false);
     }
+  };
+
+  // Save Scan Attendance Validation Settings to Firestore
+  const handleSaveScanSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsSavingScanSettings(true);
+    try {
+      await setDoc(
+        doc(db, "settings", "attendance_scan_settings"),
+        {
+          enableLocationValidation: !!scanSettings.enableLocationValidation,
+          enableProfilePicValidation: !!scanSettings.enableProfilePicValidation,
+          workplaceLatitude: Number(scanSettings.workplaceLatitude),
+          workplaceLongitude: Number(scanSettings.workplaceLongitude),
+          allowedRadiusMeters: Number(scanSettings.allowedRadiusMeters),
+          workplaceName: (scanSettings.workplaceName || "Ravi Sweets Chirala Store").trim(),
+          faceSimilarityThreshold: Number(scanSettings.faceSimilarityThreshold),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      showToast("Scan attendance validation settings saved successfully!", "success");
+    } catch (err: any) {
+      showToast("Error saving scan settings: " + err.message, "error");
+    } finally {
+      setIsSavingScanSettings(false);
+    }
+  };
+
+  // Auto-Detect Current GPS Coordinates using Geolocation API
+  const handleDetectCurrentLocation = () => {
+    if (!navigator.geolocation) {
+      showToast("Geolocation is not supported by your browser.", "error");
+      return;
+    }
+    setIsLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setScanSettings((prev) => ({
+          ...prev,
+          workplaceLatitude: Number(pos.coords.latitude.toFixed(6)),
+          workplaceLongitude: Number(pos.coords.longitude.toFixed(6)),
+        }));
+        setIsLocating(false);
+        showToast("Workplace GPS coordinates auto-detected successfully!", "success");
+      },
+      (err) => {
+        setIsLocating(false);
+        showToast("Could not detect location: " + err.message, "error");
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
   };
 
   // Convert number to words in Indian Rupees
@@ -535,7 +625,35 @@ export default function PayrollPage() {
               </span>
             )}
           </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("scan_settings")}
+            className={`pb-3 text-xs font-medium border-b-2 transition-all cursor-pointer flex items-center gap-2 ${
+              activeTab === "scan_settings"
+                ? "border-[#348bdd] text-[#348bdd]"
+                : "border-transparent text-slate-500 hover:text-slate-800"
+            }`}
+          >
+            <ShieldCheck size={15} />
+            <span>Scan Attendance Settings</span>
+            <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-sky-50 text-[#348bdd] border border-sky-200 font-mono flex items-center gap-1">
+              <span>GPS: {scanSettings.enableLocationValidation ? "ON" : "OFF"}</span>
+              <span>•</span>
+              <span>Face: {scanSettings.enableProfilePicValidation ? "ON" : "OFF"}</span>
+            </span>
+          </button>
         </div>
+
+        <Link
+          href="/scan-attendance"
+          className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white rounded-lg shadow-2xs hover:opacity-95 transition-opacity"
+          style={{ backgroundColor: "var(--color-brand-primary)" }}
+        >
+          <QrCode size={13} />
+          <span>Launch Scan Attendance</span>
+          <ExternalLink size={12} className="opacity-70" />
+        </Link>
       </div>
 
       {/* =========================================================================
@@ -1064,6 +1182,315 @@ export default function PayrollPage() {
               >
                 {isSavingSettings ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
                 <span>Save Payroll Settings</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* =========================================================================
+          TAB 3: SCAN ATTENDANCE SETTINGS
+         ========================================================================= */}
+      {activeTab === "scan_settings" && (
+        <div className="max-w-4xl space-y-6">
+          <div className="p-4 rounded-xl bg-sky-50/50 border border-sky-100 flex items-start gap-3 text-xs text-sky-900">
+            <ShieldCheck size={18} className="text-[#348bdd] shrink-0 mt-0.5" />
+            <div>
+              <p className="font-medium text-slate-900">
+                Automated Verification Rules for QR Attendance Scanner
+              </p>
+              <p className="text-slate-600 mt-0.5">
+                Configure which security checks are enforced during attendance scan. When enabled, the scanner ensures the employee is physically present at the store location and mathematically matches their face against their registered profile picture.
+              </p>
+            </div>
+          </div>
+
+          <form onSubmit={handleSaveScanSettings} className="space-y-6">
+            {/* Card 1: Location & Geofencing Validation */}
+            <div className="p-6 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-5">
+              <div className="flex items-center justify-between pb-4 border-b border-slate-100">
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-blue-50 text-[#348bdd] flex items-center justify-center border border-blue-100 shrink-0">
+                    <MapPin size={20} />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <h3 className="text-sm font-medium text-slate-900">
+                        Workplace GPS Location Validation
+                      </h3>
+                      <span
+                        className={`px-2 py-0.5 text-[10px] rounded-full font-mono font-medium ${
+                          scanSettings.enableLocationValidation
+                            ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                            : "bg-slate-100 text-slate-500 border border-slate-200"
+                        }`}
+                      >
+                        {scanSettings.enableLocationValidation ? "Enabled" : "Disabled"}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Ensures the employee device or attendance tablet is physically within the workplace radius when marking attendance.
+                    </p>
+                  </div>
+                </div>
+
+                {/* Location Toggle */}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setScanSettings((prev) => ({
+                      ...prev,
+                      enableLocationValidation: !prev.enableLocationValidation,
+                    }))
+                  }
+                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                    scanSettings.enableLocationValidation ? "bg-[#348bdd]" : "bg-slate-300"
+                  }`}
+                  title="Toggle Location Validation"
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
+                      scanSettings.enableLocationValidation ? "translate-x-5" : "translate-x-0"
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* Location Configuration Fields */}
+              <div
+                className={`space-y-4 transition-opacity ${
+                  scanSettings.enableLocationValidation ? "opacity-100" : "opacity-50 pointer-events-none"
+                }`}
+              >
+                <div>
+                  <label className="block text-xs uppercase tracking-wider mb-1 font-medium text-slate-700">
+                    Workplace / Store Name
+                  </label>
+                  <input
+                    type="text"
+                    value={scanSettings.workplaceName}
+                    onChange={(e) =>
+                      setScanSettings((prev) => ({ ...prev, workplaceName: e.target.value }))
+                    }
+                    placeholder="e.g. Ravi Sweets Chirala Main Branch"
+                    className="w-full text-xs px-3 py-2 rounded-lg border bg-white focus:outline-none font-medium focus:ring-1 focus:ring-[var(--color-brand-primary)] border-slate-200"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs uppercase tracking-wider mb-1 font-medium text-slate-700">
+                      Workplace Latitude
+                    </label>
+                    <input
+                      type="number"
+                      step="0.000001"
+                      value={scanSettings.workplaceLatitude}
+                      onChange={(e) =>
+                        setScanSettings((prev) => ({
+                          ...prev,
+                          workplaceLatitude: parseFloat(e.target.value) || 0,
+                        }))
+                      }
+                      className="w-full text-xs px-3 py-2 rounded-lg border bg-white focus:outline-none font-mono font-medium focus:ring-1 focus:ring-[var(--color-brand-primary)] border-slate-200"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs uppercase tracking-wider mb-1 font-medium text-slate-700">
+                      Workplace Longitude
+                    </label>
+                    <input
+                      type="number"
+                      step="0.000001"
+                      value={scanSettings.workplaceLongitude}
+                      onChange={(e) =>
+                        setScanSettings((prev) => ({
+                          ...prev,
+                          workplaceLongitude: parseFloat(e.target.value) || 0,
+                        }))
+                      }
+                      className="w-full text-xs px-3 py-2 rounded-lg border bg-white focus:outline-none font-mono font-medium focus:ring-1 focus:ring-[var(--color-brand-primary)] border-slate-200"
+                    />
+                  </div>
+                </div>
+
+                {/* Auto Detect GPS button & Radius selector */}
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                  <button
+                    type="button"
+                    onClick={handleDetectCurrentLocation}
+                    disabled={isLocating}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 font-medium cursor-pointer transition-colors shadow-2xs"
+                  >
+                    {isLocating ? (
+                      <Loader2 size={13} className="animate-spin text-[#348bdd]" />
+                    ) : (
+                      <Navigation size={13} className="text-[#348bdd]" />
+                    )}
+                    <span>{isLocating ? "Detecting Coordinates..." : "Auto-Detect My Current GPS Location"}</span>
+                  </button>
+
+                  <div className="flex items-center gap-2">
+                    <label className="text-xs font-medium text-slate-600">Allowed Radius:</label>
+                    <select
+                      value={scanSettings.allowedRadiusMeters}
+                      onChange={(e) =>
+                        setScanSettings((prev) => ({
+                          ...prev,
+                          allowedRadiusMeters: Number(e.target.value) || 150,
+                        }))
+                      }
+                      className="text-xs px-2.5 py-1.5 rounded-lg border bg-white border-slate-200 font-mono font-medium text-slate-800 focus:outline-none"
+                    >
+                      <option value={50}>50 meters (Strict In-Store)</option>
+                      <option value={100}>100 meters (Store & Entrance)</option>
+                      <option value={150}>150 meters (Standard)</option>
+                      <option value={250}>250 meters (Premises & Parking)</option>
+                      <option value={500}>500 meters (Wide Area)</option>
+                    </select>
+                  </div>
+                </div>
+
+                {/* Google Maps link preview */}
+                <div className="text-[11px] text-slate-500 flex items-center gap-1.5">
+                  <span>Current GPS Target:</span>
+                  <a
+                    href={`https://www.google.com/maps?q=${scanSettings.workplaceLatitude ?? 15.8281},${scanSettings.workplaceLongitude ?? 80.3524}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-[#348bdd] hover:underline font-mono inline-flex items-center gap-0.5"
+                  >
+                    <span>
+                      {(scanSettings.workplaceLatitude ?? 15.8281).toFixed(6)}, {(scanSettings.workplaceLongitude ?? 80.3524).toFixed(6)}
+                    </span>
+                    <ExternalLink size={10} />
+                  </a>
+                </div>
+              </div>
+            </div>
+
+            {/* Card 2: Profile Picture AI Face Recognition */}
+            <div className="p-6 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-5">
+              <div className="flex items-center justify-between pb-4 border-b border-slate-100">
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-purple-50 text-purple-600 flex items-center justify-center border border-purple-100 shrink-0">
+                    <Camera size={20} />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <h3 className="text-sm font-medium text-slate-900">
+                        Profile Picture AI Face Recognition
+                      </h3>
+                      <span
+                        className={`px-2 py-0.5 text-[10px] rounded-full font-mono font-medium ${
+                          scanSettings.enableProfilePicValidation
+                            ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                            : "bg-slate-100 text-slate-500 border border-slate-200"
+                        }`}
+                      >
+                        {scanSettings.enableProfilePicValidation ? "Strict Active" : "Disabled"}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Validates live video frame embeddings against the employee profile photo. Random faces or impostors are rejected.
+                    </p>
+                  </div>
+                </div>
+
+                {/* Face Validation Toggle */}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setScanSettings((prev) => ({
+                      ...prev,
+                      enableProfilePicValidation: !prev.enableProfilePicValidation,
+                    }))
+                  }
+                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                    scanSettings.enableProfilePicValidation ? "bg-[#348bdd]" : "bg-slate-300"
+                  }`}
+                  title="Toggle Face Recognition"
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
+                      scanSettings.enableProfilePicValidation ? "translate-x-5" : "translate-x-0"
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* Face Recognition Details */}
+              <div
+                className={`space-y-4 transition-opacity ${
+                  scanSettings.enableProfilePicValidation ? "opacity-100" : "opacity-50 pointer-events-none"
+                }`}
+              >
+                <div className="p-3.5 rounded-lg bg-purple-50/50 border border-purple-100 text-xs text-purple-950 space-y-1">
+                  <div className="font-medium flex items-center gap-1.5">
+                    <Sparkles size={13} className="text-purple-600" />
+                    <span>Neural Embedding Similarity Validation:</span>
+                  </div>
+                  <p className="text-[11px] text-purple-800 leading-relaxed">
+                    Powered by MobileNet neural embeddings: the scanner captures the employee's face, computes a 1024-dimensional feature vector, and compares it directly against the embedding of the registered profile photo. Any score below the threshold prevents attendance from being logged.
+                  </p>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="text-xs uppercase tracking-wider font-medium text-slate-700">
+                      Match Confidence Threshold
+                    </label>
+                    <span className="text-xs font-mono font-medium px-2 py-0.5 rounded bg-slate-100 text-slate-800 border border-slate-200">
+                      {scanSettings.faceSimilarityThreshold}% Required Match
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min="55"
+                    max="90"
+                    step="1"
+                    value={scanSettings.faceSimilarityThreshold}
+                    onChange={(e) =>
+                      setScanSettings((prev) => ({
+                        ...prev,
+                        faceSimilarityThreshold: Number(e.target.value) || 70,
+                      }))
+                    }
+                    className="w-full accent-[#348bdd] cursor-pointer"
+                  />
+                  <div className="flex justify-between text-[10px] text-slate-400 font-mono mt-1">
+                    <span>55% (Relaxed)</span>
+                    <span className="text-[#348bdd] font-medium">70% - 75% (Recommended)</span>
+                    <span>90% (Ultra Strict)</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Bottom Actions */}
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2">
+              <Link
+                href="/scan-attendance"
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-medium shadow-2xs transition-colors"
+              >
+                <QrCode size={14} className="text-[#348bdd]" />
+                <span>Launch Scan Attendance Kiosk</span>
+                <ExternalLink size={12} className="text-slate-400" />
+              </Link>
+
+              <button
+                type="submit"
+                disabled={isSavingScanSettings}
+                className="w-full sm:w-auto px-6 py-2.5 text-xs rounded-lg text-white font-medium cursor-pointer shadow-sm flex items-center justify-center gap-1.5 transition-opacity hover:opacity-90 disabled:opacity-60"
+                style={{ backgroundColor: "var(--color-brand-primary)" }}
+              >
+                {isSavingScanSettings ? (
+                  <Loader2 size={14} className="animate-spin" />
+                ) : (
+                  <Save size={14} />
+                )}
+                <span>Save Scan Attendance Settings</span>
               </button>
             </div>
           </form>

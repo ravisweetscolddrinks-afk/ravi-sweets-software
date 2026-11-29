@@ -37,6 +37,7 @@ import {
   Archive,
   GripVertical,
   RotateCcw,
+  QrCode,
 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 
@@ -243,6 +244,13 @@ export const SIDEBAR_ITEMS: NavItem[] = [
     href: "/employee-attendance",
     aliases: ["/employee-attendence"],
     icon: CalendarCheck,
+    category: "Human Resources",
+  },
+  {
+    name: "Scan Attendance",
+    href: "/scan-attendance",
+    aliases: ["/scan-attendence", "/attendance-scan"],
+    icon: QrCode,
     category: "Human Resources",
   },
 ];

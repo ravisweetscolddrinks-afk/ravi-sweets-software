@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useMemo, useCallback } from "react";
+import Link from "next/link";
 import {
   collection,
   addDoc,
@@ -1937,13 +1938,13 @@ export default function EmployeesPage() {
                     <td className="px-3.5 py-2 font-mono text-[11px] text-slate-700">
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-medium text-[#348bdd]">{emp.employeeId}</span>
-                        <button
-                          onClick={() => setViewingEmployee(emp)}
+                        <Link
+                          href={`/employees/${emp.id}`}
                           className="w-5 h-5 rounded flex items-center justify-center bg-slate-100 hover:bg-sky-50 text-slate-500 hover:text-[#348bdd] border border-slate-200/70 transition-colors cursor-pointer"
-                          title="View employee profile"
+                          title="View employee profile, advances & attendance"
                         >
                           <ArrowRight size={11} />
-                        </button>
+                        </Link>
                       </div>
                     </td>
 
@@ -2018,13 +2019,13 @@ export default function EmployeesPage() {
                         </button>
 
                         {/* View - Primary Blue */}
-                        <button
-                          onClick={() => setViewingEmployee(emp)}
+                        <Link
+                          href={`/employees/${emp.id}`}
                           className="w-7 h-7 rounded-md flex items-center justify-center transition-all bg-sky-50 text-[#348bdd] hover:bg-sky-100 hover:text-[#2377c8] border border-sky-100 cursor-pointer shadow-2xs"
-                          title="View profile details"
+                          title="View profile, advances & attendance"
                         >
                           <Eye size={13} />
-                        </button>
+                        </Link>
 
                         {/* Edit - Amber */}
                         <button
