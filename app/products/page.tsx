@@ -14,6 +14,7 @@ import {
   serverTimestamp,
   Timestamp,
   onSnapshot,
+  writeBatch,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { useToast } from "@/components/ToastProvider";
@@ -123,6 +124,11 @@ export default function ProductsPage() {
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [viewMode, setViewMode] = useState<"card" | "table">("card");
+
+  // Re-sequence Barcodes Modal State
+  const [isResequenceModalOpen, setIsResequenceModalOpen] = useState<boolean>(false);
+  const [isResequencing, setIsResequencing] = useState<boolean>(false);
+  const [resequenceStartNumber, setResequenceStartNumber] = useState<number>(123102);
 
   // Dynamic dropdown collections
   const [categories, setCategories] = useState<DropdownItem[]>([]);
@@ -386,13 +392,89 @@ export default function ProductsPage() {
     }
   };
 
-  // Open drawer for Add - NO preselected defaults!
+  // Helper: Find highest numeric barcode and return highest + 1 (starting at 123102)
+  const getNextSequentialBarcode = (productList: { barcode?: string }[]) => {
+    let maxCode = 123101;
+    for (const p of productList) {
+      const raw = String(p.barcode || "").trim();
+      const num = parseInt(raw, 10);
+      if (!isNaN(num) && num > maxCode) {
+        maxCode = num;
+      }
+    }
+    return String(maxCode + 1);
+  };
+
+  // Re-sequence all product barcodes sequentially starting from 123102
+  const handleResequenceAllBarcodes = async () => {
+    if (uniqueProducts.length === 0) {
+      showToast("No products found to re-sequence", "error");
+      return;
+    }
+
+    setIsResequencing(true);
+    try {
+      // Sort all unique products stably: by createdAt ascending, then name ascending
+      const sorted = [...uniqueProducts].sort((a, b) => {
+        const timeA = a.createdAt?.toDate ? a.createdAt.toDate().getTime() : 0;
+        const timeB = b.createdAt?.toDate ? b.createdAt.toDate().getTime() : 0;
+        if (timeA && timeB && timeA !== timeB) return timeA - timeB;
+        return (a.name || "").localeCompare(b.name || "");
+      });
+
+      const startNum = Number(resequenceStartNumber) || 123102;
+      const CHUNK_SIZE = 450;
+
+      for (let i = 0; i < sorted.length; i += CHUNK_SIZE) {
+        const chunk = sorted.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+
+        chunk.forEach((prod, chunkIdx) => {
+          const assignedBarcode = String(startNum + (i + chunkIdx));
+          const prodRef = doc(db, "products", prod.id);
+          batch.update(prodRef, {
+            barcode: assignedBarcode,
+            updatedAt: serverTimestamp(),
+          });
+        });
+
+        await batch.commit();
+      }
+
+      // Update local state immediately so UI updates instantly
+      const barcodeMap = new Map<string, string>();
+      sorted.forEach((p, idx) => {
+        barcodeMap.set(p.id, String(startNum + idx));
+      });
+      setProducts((prev) =>
+        prev.map((p) => {
+          const newCode = barcodeMap.get(p.id);
+          return newCode ? { ...p, barcode: newCode } : p;
+        })
+      );
+
+      const endNum = startNum + sorted.length - 1;
+      showToast(
+        `Successfully re-sequenced ${sorted.length} barcodes (${startNum} → ${endNum})! Next barcode will be ${endNum + 1}.`,
+        "success"
+      );
+      setIsResequenceModalOpen(false);
+    } catch (err: any) {
+      console.error("Resequence barcodes error:", err);
+      showToast("Failed to re-sequence barcodes: " + err.message, "error");
+    } finally {
+      setIsResequencing(false);
+    }
+  };
+
+  // Open drawer for Add - pre-fills next sequential barcode (highest + 1)
   const handleOpenAdd = () => {
     setEditingProduct(null);
+    const nextBarcode = getNextSequentialBarcode(products);
     setFormData({
       name: "",
       categoryId: "",
-      barcode: "",
+      barcode: nextBarcode,
       shortCode: "",
       unit: "",
       amount: "",
@@ -448,7 +530,7 @@ export default function ProductsPage() {
     const errors: { [key: string]: string } = {};
     if (!formData.name.trim()) errors.name = "Product Name is mandatory";
     if (!formData.categoryId) errors.categoryId = "Category selection is mandatory";
-    if (!formData.barcode.trim()) errors.barcode = "Barcode is mandatory";
+    if (!formData.barcode.trim() && editingProduct) errors.barcode = "Barcode is mandatory";
     if (!formData.shortCode.trim()) errors.shortCode = "Short Code is mandatory";
     if (!formData.unit) errors.unit = "Unit selection is mandatory";
     if (formData.amount === "" || Number(formData.amount) <= 0) {
@@ -516,11 +598,17 @@ export default function ProductsPage() {
         packingUnits.find((p) => p.id === formData.packingUnitId)?.name ||
         "Default Packing Unit";
 
+      // Auto-assign sequential barcode if adding new product and barcode is empty
+      let finalBarcode = formData.barcode.trim();
+      if (!editingProduct && !finalBarcode) {
+        finalBarcode = getNextSequentialBarcode(products);
+      }
+
       const productPayload = {
         name: formData.name.trim(),
         categoryId: formData.categoryId,
         categoryName: catName,
-        barcode: formData.barcode.trim(),
+        barcode: finalBarcode || formData.barcode.trim(),
         shortCode: formData.shortCode.trim(),
         unit: formData.unit,
         amount: Number(formData.amount),
@@ -1116,6 +1204,19 @@ export default function ProductsPage() {
               <FileSpreadsheet size={14} className="text-emerald-600" />
               <span>Bulk Upload</span>
             </button>
+
+            {/* <button
+              onClick={() => {
+                setResequenceStartNumber(123102);
+                setIsResequenceModalOpen(true);
+              }}
+              disabled={isLoading || products.length === 0 || isResequencing}
+              className="flex items-center gap-1.5 px-3 py-2 text-xs rounded-md border font-normal cursor-pointer bg-white hover:bg-slate-50 transition-colors shadow-2xs border-slate-200 text-slate-700 disabled:opacity-50"
+              title="Re-sequence all product barcodes sequentially starting from 123102"
+            >
+              <Barcode size={14} className="text-[#348bdd]" />
+              <span>Re-sequence Barcodes</span>
+            </button> */}
 
             <button
               onClick={handleOpenAdd}
@@ -1989,12 +2090,19 @@ export default function ProductsPage() {
             {/* Barcode & Short Code */}
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label
-                  className="block text-xs uppercase tracking-wider mb-1"
-                  style={{ color: "var(--color-text-secondary)", fontWeight: 500 }}
-                >
-                  Barcode <span className="text-red-500">*</span>
-                </label>
+                <div className="flex items-center justify-between mb-1">
+                  <label
+                    className="block text-xs uppercase tracking-wider"
+                    style={{ color: "var(--color-text-secondary)", fontWeight: 500 }}
+                  >
+                    Barcode <span className="text-red-500">*</span>
+                  </label>
+                  {!editingProduct && formData.barcode && (
+                    <span className="text-[10px] font-mono text-[#348bdd] font-semibold">
+                      (Next ID: #{formData.barcode})
+                    </span>
+                  )}
+                </div>
                 <div
                   className="flex items-center gap-1.5 px-3 py-2 rounded-md border bg-white focus-within:ring-1 focus-within:ring-[var(--color-brand-primary)]"
                   style={{
@@ -2608,6 +2716,101 @@ export default function ProductsPage() {
         onConfirm={handleConfirmDelete}
         onCancel={() => setDeletingProduct(null)}
       />
+
+      {/* Re-sequence Barcodes Modal */}
+      {isResequenceModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-xs animate-in fade-in duration-200">
+          <div
+            className="w-full max-w-md rounded-2xl border p-6 bg-white shadow-xl animate-in zoom-in-95 duration-200 space-y-4"
+            style={{ borderColor: "var(--color-border-base)" }}
+          >
+            {/* Modal Header */}
+            <div className="flex items-start gap-3.5">
+              <div className="w-10 h-10 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-center shrink-0 text-[#348bdd]">
+                <Barcode size={20} />
+              </div>
+              <div>
+                <h3 className="text-base font-semibold text-slate-900 tracking-tight">
+                  Re-sequence All Product Barcodes
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Generate sequential numeric barcodes for all catalogue products in order.
+                </p>
+              </div>
+            </div>
+
+            {/* Sequence Preview Box */}
+            <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2.5 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-600 font-medium">Starting Barcode ID:</span>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="number"
+                    min="1"
+                    value={resequenceStartNumber}
+                    onChange={(e) => setResequenceStartNumber(Math.max(1, parseInt(e.target.value) || 123102))}
+                    className="w-24 px-2 py-1 text-right font-mono font-bold text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-1 focus:ring-[#348bdd]"
+                  />
+                </div>
+              </div>
+
+              <div className="pt-2 border-t border-slate-200/80 space-y-1.5 text-[11px] font-mono text-slate-600">
+                <div className="flex justify-between">
+                  <span>Total Products to Update:</span>
+                  <span className="font-bold text-slate-800">{uniqueProducts.length} items</span>
+                </div>
+                <div className="flex justify-between text-blue-700 font-semibold">
+                  <span>Barcode Range:</span>
+                  <span>
+                    {resequenceStartNumber} → {Number(resequenceStartNumber) + Math.max(0, uniqueProducts.length - 1)}
+                  </span>
+                </div>
+                <div className="flex justify-between text-emerald-700 font-semibold pt-1 border-t border-slate-200/60">
+                  <span>Next New Product Will Get:</span>
+                  <span>#{Number(resequenceStartNumber) + uniqueProducts.length}</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-start gap-2">
+              <AlertCircle size={15} className="text-amber-600 shrink-0 mt-0.5" />
+              <p className="leading-relaxed">
+                Existing barcodes will be re-assigned starting sequentially from <strong>{resequenceStartNumber}</strong>. When you add any new product later, it will automatically receive the next highest sequential barcode number.
+              </p>
+            </div>
+
+            {/* Actions */}
+            <div className="pt-2 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={isResequencing}
+                onClick={() => setIsResequenceModalOpen(false)}
+                className="px-4 py-2 rounded-lg border border-slate-200 text-slate-600 text-xs font-medium hover:bg-slate-50 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isResequencing}
+                onClick={handleResequenceAllBarcodes}
+                className="px-4 py-2 rounded-lg bg-[#348bdd] hover:bg-[#2b7bc4] text-white text-xs font-semibold shadow-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {isResequencing ? (
+                  <>
+                    <Loader2 size={13} className="animate-spin" />
+                    <span>Updating {uniqueProducts.length} barcodes...</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 size={13} />
+                    <span>Confirm & Re-sequence</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
