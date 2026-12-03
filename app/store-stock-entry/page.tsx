@@ -14,6 +14,7 @@ import {
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { useToast } from "@/components/ToastProvider";
+import { getOptimizedImageUrl } from "@/lib/imageUtils";
 import {
   ArrowDownToLine,
   Store,
@@ -1348,8 +1349,10 @@ export default function StoreStockAnalysisPage() {
                           <div className="w-11 h-11 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-center overflow-hidden shrink-0 shadow-2xs">
                             {product.imageUrl ? (
                               <img
-                                src={product.imageUrl}
+                                src={getOptimizedImageUrl(product.imageUrl, 96)}
                                 alt={product.name}
+                                loading="lazy"
+                                decoding="async"
                                 className="w-full h-full object-cover"
                                 onError={(e) => {
                                   (e.target as HTMLImageElement).src = "/logo.png";

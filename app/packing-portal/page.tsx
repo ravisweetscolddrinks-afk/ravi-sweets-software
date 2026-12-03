@@ -13,6 +13,7 @@ import {
 import { db } from "@/lib/firebase";
 import { useToast } from "@/components/ToastProvider";
 import { usePrinter } from "@/context/PrinterContext";
+import { getOptimizedImageUrl } from "@/lib/imageUtils";
 import {
   Boxes,
   Layers,
@@ -839,8 +840,10 @@ export default function PackingPortalPage() {
                         <div className="w-13 h-13 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-center overflow-hidden shrink-0 shadow-2xs">
                           {group.imageUrl ? (
                             <img
-                              src={group.imageUrl}
+                              src={getOptimizedImageUrl(group.imageUrl, 140)}
                               alt={group.productName}
+                              loading="lazy"
+                              decoding="async"
                               className="w-full h-full object-cover"
                             />
                           ) : (

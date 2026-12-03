@@ -103,6 +103,12 @@ body {
   height: 6px;
 }
 
+/* Skip layout/paint work for offscreen product cards while scrolling */
+.perf-card-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 210px;
+}
+
 ::-webkit-scrollbar-track {
   background: transparent;
 }

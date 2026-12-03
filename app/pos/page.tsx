@@ -58,6 +58,7 @@ import {
 } from "lucide-react";
 import { RoundoffRule, findMatchingRoundoffRule } from "@/types/roundoff";
 import { AdditionalAttachment, UtilityItem } from "@/types/utility";
+import { getOptimizedImageUrl } from "@/lib/imageUtils";
 
 interface ProductCatalogItem {
   id: string;
@@ -502,6 +503,15 @@ export default function PosBillingPage() {
       return a.name.localeCompare(b.name);
     });
   }, [products, selectedCategory, productSearch]);
+
+  // Pre-compute cart quantities per product ID in O(N) instead of filtering cart per card
+  const cartQtyByProductId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const item of cart) {
+      map.set(item.productId, (map.get(item.productId) || 0) + item.quantity);
+    }
+    return map;
+  }, [cart]);
 
   // Calculations
   const itemsSubtotal = useMemo(() => {
@@ -1686,14 +1696,14 @@ export default function PosBillingPage() {
               </div>
             ) : (
               filteredCatalog.map((prod) => {
-                const inCart = cart.filter((i) => i.productId === prod.id);
-                const totalInCart = inCart.reduce((acc, i) => acc + i.quantity, 0);
+                const totalInCart = cartQtyByProductId.get(prod.id) || 0;
+                const thumbSrc = getOptimizedImageUrl(prod.imageUrl, 240);
 
                 return (
                   <div
                     key={prod.id}
                     onClick={() => handleCatalogItemClick(prod)}
-                    className={`rounded-xl border p-2.5 flex flex-col transition-all cursor-pointer select-none group relative bg-white hover:border-[#348bdd] hover:shadow-md ${
+                    className={`perf-card-item rounded-xl border p-2.5 flex flex-col transition-colors cursor-pointer select-none group relative bg-white hover:border-[#348bdd] hover:shadow-sm ${
                       totalInCart > 0
                         ? "border-[#348bdd] ring-1 ring-[#348bdd] bg-blue-50/15"
                         : "border-slate-200 shadow-2xs"
@@ -1710,10 +1720,10 @@ export default function PosBillingPage() {
                       type="button"
                       onClick={(e) => handleToggleFavorite(e, prod.id, prod.isFavourite)}
                       title={prod.isFavourite ? "Remove from favourites" : "Pin to favourites"}
-                      className={`absolute top-2 left-2 z-10 p-1.5 rounded-full transition-all backdrop-blur-xs ${
+                      className={`absolute top-2 left-2 z-10 p-1.5 rounded-full transition-colors ${
                         prod.isFavourite
-                          ? "bg-amber-500/15 text-amber-500 hover:bg-amber-500/25 ring-1 ring-amber-400/40"
-                          : "bg-white/90 text-slate-300 hover:text-amber-500 hover:bg-white shadow-2xs opacity-0 group-hover:opacity-100"
+                          ? "bg-amber-50 text-amber-500 hover:bg-amber-100 ring-1 ring-amber-400/40"
+                          : "bg-white/95 text-slate-300 hover:text-amber-500 hover:bg-white shadow-2xs opacity-0 group-hover:opacity-100"
                       }`}
                     >
                       <Star
@@ -1723,11 +1733,13 @@ export default function PosBillingPage() {
                     </button>
 
                     {/* Image */}
-                    <div className="w-full aspect-square rounded-lg bg-slate-50 border border-slate-100 flex items-center justify-center overflow-hidden mb-2 group-hover:scale-[1.02] transition-transform">
-                      {prod.imageUrl ? (
+                    <div className="w-full aspect-square rounded-lg bg-slate-50 border border-slate-100 flex items-center justify-center overflow-hidden mb-2">
+                      {thumbSrc ? (
                         <img
-                          src={prod.imageUrl}
+                          src={thumbSrc}
                           alt={prod.name}
+                          loading="lazy"
+                          decoding="async"
                           className="w-full h-full object-cover"
                         />
                       ) : (

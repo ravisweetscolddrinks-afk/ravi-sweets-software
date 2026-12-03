@@ -10,6 +10,7 @@ import {
   BarcodeLabelPrintItem,
   LabelSpec,
 } from "@/lib/code128";
+import { getOptimizedImageUrl } from "@/lib/imageUtils";
 import {
   Barcode,
   Search,
@@ -981,7 +982,7 @@ export default function BarcodeGeneratorPage() {
                       key={prod.id}
                       type="button"
                       onClick={() => handleSelectProduct(prod)}
-                      className={`text-left rounded-xl border p-2.5 flex flex-col transition-all cursor-pointer relative ${
+                      className={`perf-card-item text-left rounded-xl border p-2.5 flex flex-col transition-colors cursor-pointer relative ${
                         isSelected
                           ? "border-[#348bdd] ring-2 ring-[#348bdd]/20 bg-sky-50/40 shadow-xs"
                           : "border-slate-200 bg-white hover:border-[#348bdd] hover:shadow-xs"
@@ -995,8 +996,10 @@ export default function BarcodeGeneratorPage() {
 
                       <div className="w-full h-24 rounded-lg bg-slate-50 border border-slate-100 overflow-hidden flex items-center justify-center p-1.5 mb-2">
                         <img
-                          src={prod.imageUrl || "/logo.png"}
+                          src={getOptimizedImageUrl(prod.imageUrl, 180) || "/logo.png"}
                           alt={prod.name}
+                          loading="lazy"
+                          decoding="async"
                           className="w-full h-full object-contain"
                           onError={(e) => {
                             (e.target as HTMLImageElement).src = "/logo.png";

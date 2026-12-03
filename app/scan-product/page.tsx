@@ -17,6 +17,7 @@ import {
   MatchedProduct,
 } from "@/lib/searchSimilarProducts";
 import { generateAllProductEmbeddings } from "@/lib/generateProductEmbeddings";
+import { getOptimizedImageUrl } from "@/lib/imageUtils";
 import {
   Scan,
   Camera,
@@ -938,8 +939,10 @@ export default function ScanProductPage() {
                   <div className="w-16 h-16 rounded-lg border border-slate-200 overflow-hidden shrink-0 bg-slate-50">
                     {product.imageUrl ? (
                       <img
-                        src={product.imageUrl}
+                        src={getOptimizedImageUrl(product.imageUrl, 160)}
                         alt={product.name}
+                        loading="lazy"
+                        decoding="async"
                         className="w-full h-full object-cover"
                       />
                     ) : (

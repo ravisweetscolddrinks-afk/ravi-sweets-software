@@ -18,6 +18,7 @@ import ConfirmationModal from "@/components/ConfirmationModal";
 import CustomDatePicker from "@/components/CustomDatePicker";
 import CameraModal from "@/components/CameraModal";
 import { compressImageToMax60KB, uploadToImageKit } from "@/lib/imageCompression";
+import { getOptimizedImageUrl } from "@/lib/imageUtils";
 import {
   WarehouseEntry,
   WarehouseEntryItem,
@@ -1048,7 +1049,7 @@ export default function WarehouseEntryPage() {
                         <div
                           key={prod.id}
                           onClick={() => handleToggleProductSelection(prod)}
-                          className={`group relative rounded-xl border-2 transition-all cursor-pointer overflow-hidden flex flex-col bg-white select-none ${
+                          className={`perf-card-item group relative rounded-xl border-2 transition-colors cursor-pointer overflow-hidden flex flex-col bg-white select-none ${
                             isSelected
                               ? "border-[#348bdd] ring-2 ring-blue-200 bg-blue-50/25 shadow-xs"
                               : "border-slate-200 hover:border-slate-300 hover:shadow-2xs"
@@ -1057,9 +1058,11 @@ export default function WarehouseEntryPage() {
                           {/* Image */}
                           <div className="aspect-square w-full bg-slate-100 overflow-hidden relative">
                             <img
-                              src={prod.imageUrl || "/logo.png"}
+                              src={getOptimizedImageUrl(prod.imageUrl, 200) || "/logo.png"}
                               alt={prod.name}
-                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
+                              loading="lazy"
+                              decoding="async"
+                              className="w-full h-full object-cover"
                               onError={(e) => {
                                 (e.target as HTMLImageElement).src = "/logo.png";
                               }}
@@ -1070,7 +1073,7 @@ export default function WarehouseEntryPage() {
                               </div>
                             )}
                             {/* Stock badge */}
-                            <div className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/60 text-white font-mono text-[9px] backdrop-blur-xs">
+                            <div className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/75 text-white font-mono text-[9px]">
                               {prod.stock} {prod.unit}
                             </div>
                           </div>

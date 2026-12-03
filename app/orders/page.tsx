@@ -24,6 +24,7 @@ import ConfirmationModal from "@/components/ConfirmationModal";
 import CustomDatePicker from "@/components/CustomDatePicker";
 import CustomTimePicker from "@/components/CustomTimePicker";
 import { A4InvoiceSettings, defaultA4InvoiceSettings } from "@/types/settings";
+import { getOptimizedImageUrl } from "@/lib/imageUtils";
 import * as XLSX from "xlsx";
 import {
   Plus,
@@ -1013,6 +1014,14 @@ export default function OrdersPage() {
       return a.name.localeCompare(b.name);
     });
   }, [productsList, productCatalogSearch]);
+
+  const selectedQtyByProductId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const item of selectedItems) {
+      map.set(item.productId, (map.get(item.productId) || 0) + item.quantity);
+    }
+    return map;
+  }, [selectedItems]);
 
   // Quick Customer Creation
   const handleSaveQuickCustomer = async (e: React.FormEvent) => {
@@ -2738,15 +2747,14 @@ export default function OrdersPage() {
                       prod.unit.toLowerCase().includes("litre") ||
                       prod.unit.toLowerCase().includes("liter");
 
-                    const inCartCount = selectedItems
-                      .filter((i) => i.productId === prod.id)
-                      .reduce((acc, i) => acc + i.quantity, 0);
+                    const inCartCount = selectedQtyByProductId.get(prod.id) || 0;
+                    const thumbSrc = getOptimizedImageUrl(prod.imageUrl, 240) || "/logo.png";
 
                     return (
                       <div
                         key={prod.id ? `${prod.id}_${pIdx}` : `prod_${pIdx}`}
                         onClick={() => handleCatalogItemClick(prod)}
-                        className={`rounded-xl border p-2.5 flex flex-col transition-all cursor-pointer select-none group relative bg-white hover:border-[#348bdd] hover:shadow-md ${
+                        className={`perf-card-item rounded-xl border p-2.5 flex flex-col transition-colors cursor-pointer select-none group relative bg-white hover:border-[#348bdd] hover:shadow-sm ${
                           inCartCount > 0
                             ? "border-[#348bdd] ring-1 ring-[#348bdd] bg-sky-50/15"
                             : "border-slate-200 shadow-2xs"
@@ -2764,10 +2772,10 @@ export default function OrdersPage() {
                           type="button"
                           onClick={(e) => handleToggleFavorite(e, prod.id, prod.isFavourite)}
                           title={prod.isFavourite ? "Remove favourite" : "Pin to favourites"}
-                          className={`absolute top-2 left-2 z-10 p-1.5 rounded-full transition-all backdrop-blur-xs ${
+                          className={`absolute top-2 left-2 z-10 p-1.5 rounded-full transition-colors ${
                             prod.isFavourite
-                              ? "bg-amber-500/15 text-amber-500 hover:bg-amber-500/25 ring-1 ring-amber-400/40"
-                              : "bg-white/90 text-slate-300 hover:text-amber-500 hover:bg-white shadow-2xs opacity-0 group-hover:opacity-100"
+                              ? "bg-amber-50 text-amber-500 hover:bg-amber-100 ring-1 ring-amber-400/40"
+                              : "bg-white/95 text-slate-300 hover:text-amber-500 hover:bg-white shadow-2xs opacity-0 group-hover:opacity-100"
                           }`}
                         >
                           <Star
@@ -2777,11 +2785,13 @@ export default function OrdersPage() {
                         </button>
 
                         {/* 1. Image on top */}
-                        <div className="w-full h-28 sm:h-32 rounded-lg bg-slate-50 border border-slate-100 overflow-hidden flex items-center justify-center p-2 relative group-hover:bg-white transition-colors shrink-0">
+                        <div className="w-full h-28 sm:h-32 rounded-lg bg-slate-50 border border-slate-100 overflow-hidden flex items-center justify-center p-2 relative shrink-0">
                           <img
-                            src={prod.imageUrl || "/logo.png"}
+                            src={thumbSrc}
                             alt={prod.name}
-                            className="w-full h-full object-contain transition-transform duration-200 group-hover:scale-105"
+                            loading="lazy"
+                            decoding="async"
+                            className="w-full h-full object-contain"
                             onError={(e) => {
                               (e.target as HTMLImageElement).src = "/logo.png";
                             }}

@@ -25,6 +25,7 @@ import SearchableSelect from "@/components/SearchableSelect";
 import * as XLSX from "xlsx";
 import { SAMPLE_80_PRODUCTS } from "./sampleProductsData";
 import RoundoffLogicTab from "./RoundoffLogicTab";
+import { getOptimizedImageUrl } from "@/lib/imageUtils";
 import {
   Plus,
   Search,
@@ -1489,7 +1490,7 @@ export default function ProductsPage() {
                 return (
                   <div
                     key={p.id}
-                    className={`bg-white rounded-xl border transition-all duration-200 flex flex-col justify-between overflow-hidden group hover:shadow-md hover:border-[#348bdd]/60 relative ${
+                    className={`perf-card-item bg-white rounded-xl border transition-colors flex flex-col justify-between overflow-hidden group hover:shadow-sm hover:border-[#348bdd]/60 relative ${
                       isSelected
                         ? "border-[#348bdd] ring-1 ring-[#348bdd] bg-blue-50/10 shadow-sm"
                         : "border-slate-200/90 shadow-2xs"
@@ -1498,9 +1499,11 @@ export default function ProductsPage() {
                     {/* Card Top: Image Area */}
                     <div className="relative w-full aspect-square bg-slate-50/80 border-b border-slate-100 flex items-center justify-center overflow-hidden p-2">
                       <img
-                        src={p.imageUrl || "/logo.png"}
+                        src={getOptimizedImageUrl(p.imageUrl, 260) || "/logo.png"}
                         alt={p.name}
-                        className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
+                        loading="lazy"
+                        decoding="async"
+                        className="w-full h-full object-contain"
                         onError={(e) => {
                           (e.target as HTMLImageElement).src = "/logo.png";
                         }}
@@ -1516,7 +1519,7 @@ export default function ProductsPage() {
                           title="Select product"
                         />
                         {p.categoryName && (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-white/90 backdrop-blur-xs text-slate-700 border border-slate-200/80 shadow-2xs truncate max-w-[110px]">
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-white/95 text-slate-700 border border-slate-200/80 shadow-2xs truncate max-w-[110px]">
                             {p.categoryName}
                           </span>
                         )}
@@ -1528,10 +1531,10 @@ export default function ProductsPage() {
                           type="button"
                           onClick={(e) => handleToggleFavorite(e, p.id, p.isFavourite)}
                           title={p.isFavourite ? "Remove from favourites" : "Pin to favourites"}
-                          className={`p-1.5 rounded-full transition-all backdrop-blur-xs cursor-pointer ${
+                          className={`p-1.5 rounded-full transition-colors cursor-pointer ${
                             p.isFavourite
-                              ? "bg-amber-500/15 text-amber-500 border border-amber-400/40 shadow-2xs"
-                              : "bg-white/90 text-slate-300 hover:text-amber-500 hover:bg-white shadow-2xs opacity-0 group-hover:opacity-100 border border-slate-200/60"
+                              ? "bg-amber-50 text-amber-500 border border-amber-400/40 shadow-2xs"
+                              : "bg-white/95 text-slate-300 hover:text-amber-500 hover:bg-white shadow-2xs opacity-0 group-hover:opacity-100 border border-slate-200/60"
                           }`}
                         >
                           <Star
@@ -1541,7 +1544,7 @@ export default function ProductsPage() {
                         </button>
                         {p.showInWorksheet && (
                           <span
-                            className="p-1 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-emerald-600 backdrop-blur-xs shadow-2xs"
+                            className="p-1 rounded-full bg-emerald-50 border border-emerald-400/30 text-emerald-600 shadow-2xs"
                             title="Included in Worksheet"
                           >
                             <FileSpreadsheet size={12} />
@@ -1822,8 +1825,10 @@ export default function ProductsPage() {
                       {/* Image Thumbnail */}
                       <td className="px-2 py-1.5 text-center">
                         <img
-                          src={p.imageUrl || "/logo.png"}
+                          src={getOptimizedImageUrl(p.imageUrl, 80) || "/logo.png"}
                           alt={p.name}
+                          loading="lazy"
+                          decoding="async"
                           className="w-7 h-7 rounded object-contain border border-slate-200 mx-auto bg-white p-0.5 shadow-2xs"
                           onError={(e) => {
                             (e.target as HTMLImageElement).src = "/logo.png";
