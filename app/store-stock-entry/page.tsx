@@ -1,42 +1,38 @@
 "use client";
 
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import {
   collection,
   query,
   orderBy,
+  where,
   onSnapshot,
   doc,
   setDoc,
+  writeBatch,
   serverTimestamp,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { useToast } from "@/components/ToastProvider";
-import CustomDatePicker from "@/components/CustomDatePicker";
 import {
   ArrowDownToLine,
   Store,
   Search,
-  Filter,
   Plus,
   Minus,
   Boxes,
   Loader2,
   AlertTriangle,
-  RotateCw,
   Scale,
-  Sparkles,
-  TrendingDown,
-  Layers,
-  FileSpreadsheet,
   CheckCircle2,
-  Info,
   X,
   Pencil,
-  LayoutGrid,
-  List,
-  SlidersHorizontal,
   Check,
+  Barcode,
+  Calendar,
+  CalendarCheck,
+  Lock,
+  Equal,
 } from "lucide-react";
 
 interface StoreOption {
@@ -49,7 +45,7 @@ interface StoreOption {
 interface ProductItem {
   id: string;
   name: string;
-  unit: string; // "piece" | "KG" | "litre" | "Tray" | string
+  unit: string;
   amount: number;
   imageUrl?: string;
   categoryName?: string;
@@ -64,49 +60,182 @@ interface InventoryRecord {
   storeId: string;
   productId: string;
   productName: string;
-  quantity: number; // in product's native unit
+  quantity: number;
   calculatedKg: number;
   unit: string;
   lastUpdated?: any;
   lastNote?: string;
 }
 
-export default function StoreStockEntryPage() {
+type StockActionMode = "increase" | "decrease" | "set";
+type InputUnit = "Tray" | "KG" | "piece" | "litre";
+
+interface DailyEntryItem {
+  id: string;
+  mode: StockActionMode;
+  inputQty: number;
+  inputUnit: InputUnit;
+  nativeDelta: number;
+  nativeAfter: number;
+  kgAfter: number;
+  timestamp: string;
+}
+
+interface DailyStockLog {
+  id: string; // `${storeId}_${dateStr}_${productId}`
+  storeId: string;
+  storeMonth: string; // `${storeId}_${YYYY-MM}`
+  date: string; // `YYYY-MM-DD`
+  month: string; // `YYYY-MM`
+  productId: string;
+  productName: string;
+  closingQtyNative: number;
+  closingKg: number;
+  unit: string;
+  lastMode?: StockActionMode;
+  lastInputQty?: number;
+  lastInputUnit?: InputUnit;
+  entries?: DailyEntryItem[];
+  updatedAt?: any;
+}
+
+interface RowDraft {
+  mode: StockActionMode;
+  quantity: string;
+  unit: InputUnit;
+}
+
+const MONTH_NAMES = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+];
+
+const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const STICKY_COL_WIDTH = 280;
+
+function getLocalTodayStr(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(
+    now.getDate()
+  ).padStart(2, "0")}`;
+}
+
+export default function StoreStockAnalysisPage() {
   const { showToast } = useToast();
 
-  // Reference data
+  // Current real local date tracking
+  const [todayStr, setTodayStr] = useState<string>(getLocalTodayStr());
+  const nowInitial = new Date();
+  const [selectedYear, setSelectedYear] = useState<number>(nowInitial.getFullYear());
+  const [selectedMonth, setSelectedMonth] = useState<number>(nowInitial.getMonth() + 1); // 1..12
+
+  // Keep todayStr synced if app stays open past midnight
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const latest = getLocalTodayStr();
+      setTodayStr((prev) => (prev !== latest ? latest : prev));
+    }, 60_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // Firestore data
   const [stores, setStores] = useState<StoreOption[]>([]);
   const [products, setProducts] = useState<ProductItem[]>([]);
   const [inventoryMap, setInventoryMap] = useState<Map<string, InventoryRecord>>(new Map());
+  const [dailyLogsMap, setDailyLogsMap] = useState<Map<string, DailyStockLog>>(new Map());
   const [selectedStoreId, setSelectedStoreId] = useState<string>("");
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
-  // Filters & Search
+  // Filters
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
-  const [stockStatusFilter, setStockStatusFilter] = useState<"all" | "in_stock" | "low_stock" | "out_of_stock">("all");
-  const [viewMode, setViewMode] = useState<"card" | "table">("card");
 
-  // Adjustment Modal State
-  const [adjustingProduct, setAdjustingProduct] = useState<ProductItem | null>(null);
-  const [adjustDate, setAdjustDate] = useState<string>(new Date().toISOString().split("T")[0]);
-  const [adjustType, setAdjustType] = useState<"inward" | "set" | "spoilage">("inward");
-  const [adjustQuantity, setAdjustQuantity] = useState<number | string>("");
-  const [adjustNote, setAdjustNote] = useState<string>("");
-  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
-
-  // Direct Inline Stock Entry State per product row
-  const [rowInputs, setRowInputs] = useState<
-    Record<string, { quantity: string; unit: string; mode: "inward" | "set" }>
-  >({});
-  const [savingId, setSavingId] = useState<string | null>(null);
+  // Today's editing state (both individual inline & Bulk Edit All)
+  const [isBulkEditToday, setIsBulkEditToday] = useState<boolean>(false);
+  const [inlineEditProductId, setInlineEditProductId] = useState<string | null>(null);
+  const [rowDrafts, setRowDrafts] = useState<Record<string, RowDraft>>({});
+  const [globalBulkMode, setGlobalBulkMode] = useState<StockActionMode>("increase");
+  const [globalBulkUnit, setGlobalBulkUnit] = useState<InputUnit>("Tray");
+  const [applyAllQtyInput, setApplyAllQtyInput] = useState<string>("");
+  const [savingProductId, setSavingProductId] = useState<string | null>(null);
   const [isSavingAll, setIsSavingAll] = useState<boolean>(false);
 
-  // 1. Subscribe to Stores, Products, and Inventory in Real-Time
+  // Quick "+" Modal State (for individual cell `+` click)
+  const [plusModalProduct, setPlusModalProduct] = useState<ProductItem | null>(null);
+  const [plusMode, setPlusMode] = useState<StockActionMode>("increase");
+  const [plusUnit, setPlusUnit] = useState<InputUnit>("Tray");
+  const [plusQuantity, setPlusQuantity] = useState<string>("");
+  const [isSubmittingModal, setIsSubmittingModal] = useState<boolean>(false);
+
+  // Horizontal scroll refs to scroll automatically to Today column
+  const tableScrollRef = useRef<HTMLDivElement>(null);
+  const todayHeaderRef = useRef<HTMLTableCellElement>(null);
+  const hasAutoScrolledRef = useRef<boolean>(false);
+
+  const selectedYearMonth = useMemo(() => {
+    return `${selectedYear}-${String(selectedMonth).padStart(2, "0")}`;
+  }, [selectedYear, selectedMonth]);
+
+  // Year options centered around current year
+  const yearOptions = useMemo(() => {
+    const cy = new Date().getFullYear();
+    return [cy - 2, cy - 1, cy, cy + 1];
+  }, []);
+
+  // Generate all days for selected Year + Month
+  const monthDays = useMemo(() => {
+    const daysCount = new Date(selectedYear, selectedMonth, 0).getDate();
+    const list: Array<{
+      day: number;
+      dateStr: string;
+      headerLabel: string;
+      weekday: string;
+      isToday: boolean;
+      isPast: boolean;
+      isFuture: boolean;
+    }> = [];
+
+    for (let d = 1; d <= daysCount; d++) {
+      const dd = String(d).padStart(2, "0");
+      const mm = String(selectedMonth).padStart(2, "0");
+      const dateStr = `${selectedYear}-${mm}-${dd}`;
+      const dateObj = new Date(selectedYear, selectedMonth - 1, d);
+      const isToday = dateStr === todayStr;
+      const isPast = dateStr < todayStr;
+      const isFuture = dateStr > todayStr;
+
+      list.push({
+        day: d,
+        dateStr,
+        headerLabel: `${dd} ${SHORT_MONTHS[selectedMonth - 1]}`,
+        weekday: WEEKDAYS[dateObj.getDay()],
+        isToday,
+        isPast,
+        isFuture,
+      });
+    }
+    return list;
+  }, [selectedYear, selectedMonth, todayStr]);
+
+  const isViewingCurrentMonth = useMemo(() => {
+    return todayStr.startsWith(selectedYearMonth);
+  }, [todayStr, selectedYearMonth]);
+
+  // 1. Subscribe to Stores, Products, and Store Inventory
   useEffect(() => {
     setIsLoading(true);
 
-    // Stores
     const unsubStores = onSnapshot(
       query(collection(db, "stores"), orderBy("name", "asc")),
       (snap) => {
@@ -124,7 +253,6 @@ export default function StoreStockEntryPage() {
       (err) => console.warn("Stores listener error:", err)
     );
 
-    // Products
     const unsubProducts = onSnapshot(
       query(collection(db, "products"), orderBy("name", "asc")),
       (snap) => {
@@ -149,7 +277,6 @@ export default function StoreStockEntryPage() {
       }
     );
 
-    // Store Inventory (live)
     const unsubInventory = onSnapshot(
       collection(db, "store_inventory"),
       (snap) => {
@@ -172,192 +299,119 @@ export default function StoreStockEntryPage() {
     };
   }, [selectedStoreId]);
 
-  // Selected Store Object
+  // 2. Subscribe to Daily Logs for Selected Store + Selected Month (Single-field query = zero index needed)
+  useEffect(() => {
+    if (!selectedStoreId || !selectedYearMonth) {
+      setDailyLogsMap(new Map());
+      return;
+    }
+
+    const storeMonthKey = `${selectedStoreId}_${selectedYearMonth}`;
+    const qLogs = query(
+      collection(db, "store_stock_daily_logs"),
+      where("storeMonth", "==", storeMonthKey)
+    );
+
+    const unsubLogs = onSnapshot(
+      qLogs,
+      (snap) => {
+        const map = new Map<string, DailyStockLog>();
+        snap.docs.forEach((d) => {
+          map.set(d.id, {
+            id: d.id,
+            ...(d.data() as Omit<DailyStockLog, "id">),
+          });
+        });
+        setDailyLogsMap(map);
+      },
+      (err) => console.warn("Daily logs listener error:", err)
+    );
+
+    return () => unsubLogs();
+  }, [selectedStoreId, selectedYearMonth]);
+
+  // Scroll horizontally to Today's date column smoothly
+  const scrollToTodayColumn = useCallback((behavior: ScrollBehavior = "smooth") => {
+    const container = tableScrollRef.current;
+    const todayTh = todayHeaderRef.current;
+    if (!container || !todayTh) return;
+
+    const targetLeft = Math.max(0, todayTh.offsetLeft - STICKY_COL_WIDTH - 12);
+    container.scrollTo({ left: targetLeft, behavior });
+  }, []);
+
+  // Auto-scroll to Today on initial load and when switching back to current month
+  useEffect(() => {
+    if (!isLoading && products.length > 0 && isViewingCurrentMonth) {
+      const delay = hasAutoScrolledRef.current ? 80 : 180;
+      const timer = setTimeout(() => {
+        scrollToTodayColumn(hasAutoScrolledRef.current ? "smooth" : "auto");
+        hasAutoScrolledRef.current = true;
+      }, delay);
+      return () => clearTimeout(timer);
+    }
+  }, [isLoading, products.length, isViewingCurrentMonth, selectedStoreId, scrollToTodayColumn]);
+
   const currentStore = useMemo(() => {
     return stores.find((s) => s.id === selectedStoreId) || stores[0];
   }, [stores, selectedStoreId]);
 
-  // Helper: Calculate KG from unit quantity
-  const calculateKg = useCallback(
-    (product: ProductItem, qty: number): number => {
-      if (qty <= 0) return 0;
-      const u = product.unit.toLowerCase().trim();
+  // Unit & KG conversion helpers
+  const getTrayCount = useCallback((product: ProductItem, nativeQty: number, kgVal: number): number => {
+    const u = product.unit.toLowerCase().trim();
+    if (u === "tray" || u.includes("tray")) {
+      return Number(nativeQty.toFixed(2));
+    }
+    const kpt = Number(product.kgPerTray) || 2.5;
+    if (kpt <= 0) return 0;
+    return Number((kgVal / kpt).toFixed(2));
+  }, []);
 
-      if (u === "kg" || u.includes("kilo") || u === "litre" || u === "liter" || u === "ltr") {
-        return qty;
-      }
-      if (u === "tray" || u.includes("tray")) {
-        const kpt = Number(product.kgPerTray) || 2.5; // default 2.5 KG per sweet tray if unconfigured
-        return Number((qty * kpt).toFixed(2));
-      }
-      // Piece: use piecesPerKg
-      const ppk = Number(product.piecesPerKg) || 0;
-      if (ppk > 0) {
-        return Number((qty / ppk).toFixed(2));
-      }
-      return 0;
-    },
-    []
-  );
+  const calculateKg = useCallback((product: ProductItem, qty: number): number => {
+    if (qty <= 0) return 0;
+    const u = product.unit.toLowerCase().trim();
+    if (u === "kg" || u.includes("kilo") || u === "litre" || u === "liter" || u === "ltr") {
+      return Number(qty.toFixed(2));
+    }
+    if (u === "tray" || u.includes("tray")) {
+      const kpt = Number(product.kgPerTray) || 2.5;
+      return Number((qty * kpt).toFixed(2));
+    }
+    const ppk = Number(product.piecesPerKg) || 0;
+    if (ppk > 0) {
+      return Number((qty / ppk).toFixed(2));
+    }
+    return 0;
+  }, []);
 
-  // Available Categories for Filter Tab
-  const categories = useMemo(() => {
-    const set = new Set<string>();
-    products.forEach((p) => {
-      if (p.categoryName) set.add(p.categoryName);
-    });
-    return Array.from(set);
-  }, [products]);
+  const convertInputToKg = useCallback((product: ProductItem, qty: number, unit: string): number => {
+    if (qty <= 0 || isNaN(qty)) return 0;
+    const u = unit.toLowerCase().trim();
+    if (u === "kg" || u.includes("kilo") || u === "litre" || u === "liter" || u === "ltr") {
+      return Number(qty.toFixed(2));
+    }
+    if (u === "tray" || u.includes("tray")) {
+      const kpt = Number(product.kgPerTray) || 2.5;
+      return Number((qty * kpt).toFixed(2));
+    }
+    if (u === "piece" || u === "pieces" || u === "pcs") {
+      const ppk = Number(product.piecesPerKg) || 20;
+      return Number((qty / ppk).toFixed(2));
+    }
+    return Number(qty.toFixed(2));
+  }, []);
 
-  // Filtered Product Rows with calculated store stock
-  const stockRows = useMemo(() => {
-    if (!selectedStoreId) return [];
-
-    return products
-      .filter((p) => {
-        // Category filter
-        if (categoryFilter !== "all" && p.categoryName !== categoryFilter) {
-          return false;
-        }
-
-        // Search query
-        if (searchQuery.trim()) {
-          const q = searchQuery.toLowerCase().trim();
-          const matchesName = p.name.toLowerCase().includes(q);
-          const matchesBarcode = p.barcode && p.barcode.toLowerCase().includes(q);
-          const matchesShortCode = p.shortCode && p.shortCode.toLowerCase().includes(q);
-          if (!matchesName && !matchesBarcode && !matchesShortCode) {
-            return false;
-          }
-        }
-
-        // Stock status filter
-        const invKey = `${selectedStoreId}_${p.id}`;
-        const inv = inventoryMap.get(invKey);
-        const currentQty = inv?.quantity || 0;
-        const currentKg = inv?.calculatedKg || calculateKg(p, currentQty);
-
-        if (stockStatusFilter === "in_stock" && currentQty <= 0) return false;
-        if (stockStatusFilter === "low_stock" && (currentKg <= 0 || currentKg > 5)) return false;
-        if (stockStatusFilter === "out_of_stock" && currentQty > 0) return false;
-
-        return true;
-      })
-      .map((p) => {
-        const invKey = `${selectedStoreId}_${p.id}`;
-        const inv = inventoryMap.get(invKey);
-        const currentQty = inv?.quantity || 0;
-        const calculatedKg = inv?.calculatedKg ?? calculateKg(p, currentQty);
-
-        return {
-          product: p,
-          currentQty,
-          calculatedKg: Number(calculatedKg.toFixed(2)),
-          lastUpdated: inv?.lastUpdated,
-          lastNote: inv?.lastNote,
-        };
-      });
-  }, [
-    products,
-    selectedStoreId,
-    inventoryMap,
-    categoryFilter,
-    searchQuery,
-    stockStatusFilter,
-    calculateKg,
-  ]);
-
-  // Overall Store Inventory Summary Metrics
-  const summaryMetrics = useMemo(() => {
-    let totalStockKg = 0;
-    let totalStockPcs = 0;
-    let lowStockCount = 0;
-    let outOfStockCount = 0;
-
-    products.forEach((p) => {
-      const invKey = `${selectedStoreId}_${p.id}`;
-      const inv = inventoryMap.get(invKey);
-      const qty = inv?.quantity || 0;
-      const kg = inv?.calculatedKg ?? calculateKg(p, qty);
-
-      totalStockKg += kg;
-      if (p.unit.toLowerCase() === "piece") totalStockPcs += qty;
-      if (qty <= 0) outOfStockCount += 1;
-      else if (kg < 5) lowStockCount += 1;
-    });
-
-    return {
-      totalStockKg: Number(totalStockKg.toFixed(2)),
-      totalStockPcs,
-      lowStockCount,
-      outOfStockCount,
-    };
-  }, [products, selectedStoreId, inventoryMap, calculateKg]);
-
-  // Helper: Retrieve row input with fallback defaults
-  const getRowInput = useCallback(
-    (product: ProductItem) => {
-      const existing = rowInputs[product.id];
-      if (existing) return existing;
-      return {
-        quantity: "1",
-        unit: "Tray",
-        mode: "inward" as "inward" | "set",
-      };
-    },
-    [rowInputs]
-  );
-
-  const handleRowInputChange = useCallback(
-    (productId: string, field: "quantity" | "unit" | "mode", value: string, defaultUnit: string = "Tray") => {
-      setRowInputs((prev) => {
-        const current = prev[productId] || { quantity: "1", unit: defaultUnit, mode: "inward" };
-        return {
-          ...prev,
-          [productId]: {
-            ...current,
-            [field]: value,
-          },
-        };
-      });
-    },
-    []
-  );
-
-  // Helper: Convert any input quantity + unit into equivalent KG
-  const convertInputToKg = useCallback(
-    (product: ProductItem, qty: number, unit: string): number => {
-      if (qty <= 0 || isNaN(qty)) return 0;
-      const u = unit.toLowerCase().trim();
-
-      if (u === "kg" || u.includes("kilo") || u === "litre" || u === "liter" || u === "ltr") {
-        return qty;
-      }
-      if (u === "tray" || u.includes("tray")) {
-        const kpt = Number(product.kgPerTray) || 2.5; // default 2.5 KG per tray
-        return Number((qty * kpt).toFixed(2));
-      }
-      if (u === "piece" || u === "pieces" || u === "pcs") {
-        const ppk = Number(product.piecesPerKg) || 20; // default 20 pcs per KG
-        return Number((qty / ppk).toFixed(2));
-      }
-      return qty;
-    },
-    []
-  );
-
-  // Helper: Convert from input unit quantity to product's native unit quantity
   const convertToNativeUnit = useCallback(
     (product: ProductItem, qty: number, unit: string): number => {
       const nativeU = product.unit.toLowerCase().trim();
       const inputU = unit.toLowerCase().trim();
 
-      if (nativeU === inputU) return qty;
+      if (nativeU === inputU) return Number(qty.toFixed(2));
 
       const kg = convertInputToKg(product, qty, unit);
 
       if (nativeU === "kg" || nativeU.includes("kilo") || nativeU === "litre" || nativeU === "liter" || nativeU === "ltr") {
-        return kg;
+        return Number(kg.toFixed(2));
       }
       if (nativeU === "tray" || nativeU.includes("tray")) {
         const kpt = Number(product.kgPerTray) || 2.5;
@@ -367,217 +421,506 @@ export default function StoreStockEntryPage() {
         const ppk = Number(product.piecesPerKg) || 20;
         return Math.round(kg * ppk);
       }
-      return kg;
+      return Number(kg.toFixed(2));
     },
     [convertInputToKg]
   );
 
-  // Direct Row Save Handler
-  const handleSaveRowStock = async (product: ProductItem) => {
-    if (!selectedStoreId) {
-      showToast("Please select a store first", "error");
-      return;
-    }
-    const input = getRowInput(product);
-    const numQty = Number(input.quantity);
-    if (isNaN(numQty) || numQty <= 0) {
-      showToast(`Please enter a valid quantity for ${product.name}`, "error");
-      return;
-    }
+  // Categories
+  const categories = useMemo(() => {
+    const set = new Set<string>();
+    products.forEach((p) => {
+      if (p.categoryName) set.add(p.categoryName);
+    });
+    return Array.from(set);
+  }, [products]);
 
-    setSavingId(product.id);
-    try {
-      const invDocId = `${selectedStoreId}_${product.id}`;
-      const existingInv = inventoryMap.get(invDocId);
-      const currentNativeQty = existingInv?.quantity || 0;
+  // Filtered products
+  const stockRows = useMemo(() => {
+    if (!selectedStoreId) return [];
+    return products
+      .filter((p) => {
+        if (categoryFilter !== "all" && p.categoryName !== categoryFilter) {
+          return false;
+        }
+        if (searchQuery.trim()) {
+          const q = searchQuery.toLowerCase().trim();
+          const mName = p.name.toLowerCase().includes(q);
+          const mBar = (p.barcode || "").toLowerCase().includes(q);
+          const mShort = (p.shortCode || "").toLowerCase().includes(q);
+          if (!mName && !mBar && !mShort) return false;
+        }
+        return true;
+      })
+      .map((p) => {
+        const invKey = `${selectedStoreId}_${p.id}`;
+        const inv = inventoryMap.get(invKey);
+        const currentQty = inv?.quantity || 0;
+        const calculatedKg = inv?.calculatedKg ?? calculateKg(p, currentQty);
+        return {
+          product: p,
+          currentQty: Number(currentQty.toFixed(2)),
+          calculatedKg: Number(calculatedKg.toFixed(2)),
+        };
+      });
+  }, [products, selectedStoreId, inventoryMap, categoryFilter, searchQuery, calculateKg]);
 
-      const incomingNativeQty = convertToNativeUnit(product, numQty, input.unit);
-      const incomingKg = convertInputToKg(product, numQty, input.unit);
+  // Overall Store Summary Metrics
+  const summaryMetrics = useMemo(() => {
+    let totalStockKg = 0;
+    let lowStockCount = 0;
+    products.forEach((p) => {
+      const invKey = `${selectedStoreId}_${p.id}`;
+      const inv = inventoryMap.get(invKey);
+      const qty = inv?.quantity || 0;
+      const kg = inv?.calculatedKg ?? calculateKg(p, qty);
+      totalStockKg += kg;
+      if (qty > 0 && kg < 5) lowStockCount += 1;
+    });
+    return {
+      totalStockKg: Number(totalStockKg.toFixed(2)),
+      lowStockCount,
+    };
+  }, [products, selectedStoreId, inventoryMap, calculateKg]);
 
-      let newNativeQty = 0;
-      if (input.mode === "inward") {
-        newNativeQty = currentNativeQty + incomingNativeQty;
+  // Helper: Compute resulting native qty for a given action + input
+  const computeResultingStock = useCallback(
+    (product: ProductItem, currentNativeQty: number, mode: StockActionMode, inputQty: number, inputUnit: InputUnit) => {
+      const nativeChange = convertToNativeUnit(product, inputQty, inputUnit);
+      let nextNativeQty = currentNativeQty;
+      let nativeDelta = 0;
+
+      if (mode === "increase") {
+        nextNativeQty = Number((currentNativeQty + nativeChange).toFixed(2));
+        nativeDelta = nativeChange;
+      } else if (mode === "decrease") {
+        nextNativeQty = Number(Math.max(0, currentNativeQty - nativeChange).toFixed(2));
+        nativeDelta = Number((nextNativeQty - currentNativeQty).toFixed(2));
       } else {
-        newNativeQty = incomingNativeQty;
+        nextNativeQty = Number(Math.max(0, nativeChange).toFixed(2));
+        nativeDelta = Number((nextNativeQty - currentNativeQty).toFixed(2));
       }
 
-      const newCalculatedKg = calculateKg(product, newNativeQty);
+      const nextKg = calculateKg(product, nextNativeQty);
+      return {
+        nativeChange,
+        nativeDelta,
+        nextNativeQty,
+        nextKg,
+      };
+    },
+    [calculateKg, convertToNativeUnit]
+  );
 
-      await setDoc(
-        doc(db, "store_inventory", invDocId),
-        {
-          storeId: selectedStoreId,
-          storeName: currentStore?.name || "Store",
-          productId: product.id,
-          productName: product.name,
-          quantity: newNativeQty,
-          calculatedKg: newCalculatedKg,
-          unit: product.unit,
-          lastUpdated: serverTimestamp(),
-          lastNote: `${input.mode === "inward" ? "+ Inward" : "Count Set"}: ${numQty} ${input.unit} (~${incomingKg} KG)`,
-        },
-        { merge: true }
+  // Core helper: Apply stock update for a single product on Today's date
+  const persistSingleTodayStock = async (
+    product: ProductItem,
+    mode: StockActionMode,
+    inputQty: number,
+    inputUnit: InputUnit
+  ) => {
+    if (!selectedStoreId) return;
+    const invKey = `${selectedStoreId}_${product.id}`;
+    const existingInv = inventoryMap.get(invKey);
+    const currentNativeQty = Number(existingInv?.quantity || 0);
+
+    const { nativeDelta, nextNativeQty, nextKg } = computeResultingStock(
+      product,
+      currentNativeQty,
+      mode,
+      inputQty,
+      inputUnit
+    );
+    const inputKg = convertInputToKg(product, inputQty, inputUnit);
+
+    const logId = `${selectedStoreId}_${todayStr}_${product.id}`;
+    const existingLog = dailyLogsMap.get(logId);
+    const prevEntries = existingLog?.entries || [];
+
+    const newEntry: DailyEntryItem = {
+      id: `ent_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+      mode,
+      inputQty,
+      inputUnit,
+      nativeDelta,
+      nativeAfter: nextNativeQty,
+      kgAfter: nextKg,
+      timestamp: new Date().toISOString(),
+    };
+
+    const actionWord = mode === "increase" ? "+" : mode === "decrease" ? "-" : "=";
+    const batch = writeBatch(db);
+
+    batch.set(
+      doc(db, "store_inventory", invKey),
+      {
+        storeId: selectedStoreId,
+        storeName: currentStore?.name || "Store",
+        productId: product.id,
+        productName: product.name,
+        quantity: nextNativeQty,
+        calculatedKg: nextKg,
+        unit: product.unit,
+        lastDate: todayStr,
+        lastUpdated: serverTimestamp(),
+        lastNote: `${actionWord}${inputQty} ${inputUnit} (~${inputKg} KG) on ${todayStr}`,
+      },
+      { merge: true }
+    );
+
+    batch.set(
+      doc(db, "store_stock_daily_logs", logId),
+      {
+        storeId: selectedStoreId,
+        storeMonth: `${selectedStoreId}_${todayStr.slice(0, 7)}`,
+        date: todayStr,
+        month: todayStr.slice(0, 7),
+        productId: product.id,
+        productName: product.name,
+        closingQtyNative: nextNativeQty,
+        closingKg: nextKg,
+        unit: product.unit,
+        lastMode: mode,
+        lastInputQty: inputQty,
+        lastInputUnit: inputUnit,
+        entries: [...prevEntries, newEntry],
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+
+    await batch.commit();
+    return { nextNativeQty, nextKg, inputKg };
+  };
+
+  // Get draft for a product row (always defaults unit to Tray)
+  const getDraftForRow = useCallback(
+    (productId: string): RowDraft => {
+      return (
+        rowDrafts[productId] || {
+          mode: globalBulkMode,
+          quantity: "",
+          unit: globalBulkUnit || "Tray",
+        }
       );
+    },
+    [rowDrafts, globalBulkMode, globalBulkUnit]
+  );
 
-      // Reset the row's quantity input back to 1 Tray
-      setRowInputs((prev) => ({
+  const updateRowDraft = useCallback(
+    (productId: string, patch: Partial<RowDraft>) => {
+      setRowDrafts((prev) => {
+        const current = prev[productId] || {
+          mode: globalBulkMode,
+          quantity: "",
+          unit: globalBulkUnit || "Tray",
+        };
+        return {
+          ...prev,
+          [productId]: {
+            ...current,
+            ...patch,
+          },
+        };
+      });
+    },
+    [globalBulkMode, globalBulkUnit]
+  );
+
+  // Save single inline row
+  const handleSaveInlineRow = async (product: ProductItem) => {
+    const draft = getDraftForRow(product.id);
+    const numQty = Number(draft.quantity);
+    if (draft.quantity === "" || isNaN(numQty) || (draft.mode === "set" ? numQty < 0 : numQty <= 0)) {
+      showToast(`Enter a valid quantity for ${product.name}`, "error");
+      return;
+    }
+
+    setSavingProductId(product.id);
+    try {
+      const res = await persistSingleTodayStock(product, draft.mode, numQty, draft.unit);
+      setRowDrafts((prev) => ({
         ...prev,
         [product.id]: {
-          ...input,
-          quantity: "1",
-          unit: "Tray",
+          ...draft,
+          quantity: "",
         },
       }));
-
+      if (inlineEditProductId === product.id) {
+        setInlineEditProductId(null);
+      }
+      const actionLabel = draft.mode === "increase" ? "Added" : draft.mode === "decrease" ? "Deducted" : "Set";
       showToast(
-        `✓ ${product.name}: Added ${numQty} ${input.unit} (~${incomingKg} KG). Stock now: ${newNativeQty} ${product.unit} (${newCalculatedKg} KG)`,
+        `✓ ${product.name}: ${actionLabel} ${numQty} ${draft.unit} • Stock now: ${res?.nextNativeQty} ${product.unit} (~${res?.nextKg} KG)`,
         "success"
       );
     } catch (err: any) {
-      console.error("Save stock error:", err);
-      showToast("Error updating stock: " + err.message, "error");
+      showToast("Error saving stock: " + err.message, "error");
     } finally {
-      setSavingId(null);
+      setSavingProductId(null);
     }
   };
 
-  // Bulk Save All Entered Stock
-  const enteredItemsCount = useMemo(() => {
-    return Object.values(rowInputs).filter((r) => Number(r.quantity) > 0).length;
-  }, [rowInputs]);
+  // Toggle Bulk Edit All from Today's Column Header "+"
+  const handleToggleBulkEditAll = () => {
+    if (!isBulkEditToday) {
+      setGlobalBulkMode("increase");
+      setGlobalBulkUnit("Tray");
+      setInlineEditProductId(null);
+      setApplyAllQtyInput("");
+      setIsBulkEditToday(true);
+      setTimeout(() => scrollToTodayColumn("smooth"), 60);
+    } else {
+      setIsBulkEditToday(false);
+    }
+  };
 
-  const handleSaveAllEnteredStock = async () => {
-    if (!selectedStoreId) return;
+  // Change Action Mode for ALL visible products at a time
+  const handleSetAllRowsMode = (mode: StockActionMode) => {
+    setGlobalBulkMode(mode);
+    setRowDrafts((prev) => {
+      const next = { ...prev };
+      stockRows.forEach(({ product }) => {
+        const cur = next[product.id] || {
+          mode,
+          quantity: applyAllQtyInput.trim(),
+          unit: globalBulkUnit || "Tray",
+        };
+        next[product.id] = {
+          ...cur,
+          mode,
+          quantity: cur.quantity !== "" ? cur.quantity : applyAllQtyInput.trim(),
+        };
+      });
+      return next;
+    });
+  };
+
+  // Change Unit for ALL visible products at a time
+  const handleSetAllRowsUnit = (unit: InputUnit) => {
+    setGlobalBulkUnit(unit);
+    setRowDrafts((prev) => {
+      const next = { ...prev };
+      stockRows.forEach(({ product }) => {
+        const cur = next[product.id] || {
+          mode: globalBulkMode,
+          quantity: applyAllQtyInput.trim(),
+          unit,
+        };
+        next[product.id] = { ...cur, unit };
+      });
+      return next;
+    });
+  };
+
+  // Live auto-apply quantity to ALL visible rows as user types
+  const handleBulkQtyInputChange = (val: string) => {
+    setApplyAllQtyInput(val);
+    if (val === "") {
+      setRowDrafts((prev) => {
+        const next = { ...prev };
+        stockRows.forEach(({ product }) => {
+          if (next[product.id]) {
+            next[product.id] = { ...next[product.id], quantity: "" };
+          }
+        });
+        return next;
+      });
+      return;
+    }
+    if (!isNaN(Number(val)) && Number(val) >= 0) {
+      setRowDrafts((prev) => {
+        const next = { ...prev };
+        stockRows.forEach(({ product }) => {
+          const cur = next[product.id] || {
+            mode: globalBulkMode,
+            quantity: val,
+            unit: globalBulkUnit || "Tray",
+          };
+          next[product.id] = { ...cur, quantity: val };
+        });
+        return next;
+      });
+    }
+  };
+
+  // Quick 1-click preset to set ALL products to 0 Tray (user just clicks Save All)
+  const handleSetAllZeroTrayPreset = () => {
+    setGlobalBulkMode("set");
+    setGlobalBulkUnit("Tray");
+    setApplyAllQtyInput("0");
+    setRowDrafts(() => {
+      const next: Record<string, RowDraft> = {};
+      stockRows.forEach(({ product }) => {
+        next[product.id] = {
+          mode: "set",
+          unit: "Tray",
+          quantity: "0",
+        };
+      });
+      return next;
+    });
+    showToast(`All ${stockRows.length} items set to 0 Tray — click Save All to confirm`, "info");
+  };
+
+  // Count how many items have entered quantities ready to save
+  const bulkEnteredProducts = useMemo(() => {
+    return stockRows.filter(({ product }) => {
+      const d = rowDrafts[product.id];
+      if (!d || d.quantity === "") return false;
+      const num = Number(d.quantity);
+      return !isNaN(num) && (d.mode === "set" ? num >= 0 : num > 0);
+    });
+  }, [stockRows, rowDrafts]);
+
+  // Bulk Save All at once
+  const handleSaveAllToday = async () => {
+    if (!selectedStoreId || bulkEnteredProducts.length === 0) {
+      showToast("Enter quantity for at least one product before saving", "error");
+      return;
+    }
+
     setIsSavingAll(true);
     try {
-      let savedCount = 0;
-      for (const product of products) {
-        const input = rowInputs[product.id];
-        const numQty = Number(input?.quantity);
-        if (numQty > 0) {
-          const invDocId = `${selectedStoreId}_${product.id}`;
-          const existingInv = inventoryMap.get(invDocId);
-          const currentNativeQty = existingInv?.quantity || 0;
+      const CHUNK = 200; // 2 writes per item => 400 ops (< 500 batch limit)
+      for (let i = 0; i < bulkEnteredProducts.length; i += CHUNK) {
+        const slice = bulkEnteredProducts.slice(i, i + CHUNK);
+        const batch = writeBatch(db);
 
-          const incomingNativeQty = convertToNativeUnit(product, numQty, input.unit);
-          const incomingKg = convertInputToKg(product, numQty, input.unit);
+        slice.forEach(({ product, currentQty }) => {
+          const draft = getDraftForRow(product.id);
+          const inputQty = Number(draft.quantity);
+          const { nativeDelta, nextNativeQty, nextKg } = computeResultingStock(
+            product,
+            currentQty,
+            draft.mode,
+            inputQty,
+            draft.unit
+          );
+          const inputKg = convertInputToKg(product, inputQty, draft.unit);
+          const invKey = `${selectedStoreId}_${product.id}`;
+          const logId = `${selectedStoreId}_${todayStr}_${product.id}`;
+          const existingLog = dailyLogsMap.get(logId);
+          const prevEntries = existingLog?.entries || [];
 
-          let newNativeQty = 0;
-          if (input.mode === "inward") {
-            newNativeQty = currentNativeQty + incomingNativeQty;
-          } else {
-            newNativeQty = incomingNativeQty;
-          }
+          const newEntry: DailyEntryItem = {
+            id: `ent_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+            mode: draft.mode,
+            inputQty,
+            inputUnit: draft.unit,
+            nativeDelta,
+            nativeAfter: nextNativeQty,
+            kgAfter: nextKg,
+            timestamp: new Date().toISOString(),
+          };
 
-          const newCalculatedKg = calculateKg(product, newNativeQty);
+          const actionWord = draft.mode === "increase" ? "+" : draft.mode === "decrease" ? "-" : "=";
 
-          await setDoc(
-            doc(db, "store_inventory", invDocId),
+          batch.set(
+            doc(db, "store_inventory", invKey),
             {
               storeId: selectedStoreId,
               storeName: currentStore?.name || "Store",
               productId: product.id,
               productName: product.name,
-              quantity: newNativeQty,
-              calculatedKg: newCalculatedKg,
+              quantity: nextNativeQty,
+              calculatedKg: nextKg,
               unit: product.unit,
+              lastDate: todayStr,
               lastUpdated: serverTimestamp(),
-              lastNote: `Bulk ${input.mode === "inward" ? "+ Inward" : "Count Set"}: ${numQty} ${input.unit} (~${incomingKg} KG)`,
+              lastNote: `Bulk ${actionWord}${inputQty} ${draft.unit} (~${inputKg} KG) on ${todayStr}`,
             },
             { merge: true }
           );
-          savedCount++;
-        }
+
+          batch.set(
+            doc(db, "store_stock_daily_logs", logId),
+            {
+              storeId: selectedStoreId,
+              storeMonth: `${selectedStoreId}_${todayStr.slice(0, 7)}`,
+              date: todayStr,
+              month: todayStr.slice(0, 7),
+              productId: product.id,
+              productName: product.name,
+              closingQtyNative: nextNativeQty,
+              closingKg: nextKg,
+              unit: product.unit,
+              lastMode: draft.mode,
+              lastInputQty: inputQty,
+              lastInputUnit: draft.unit,
+              entries: [...prevEntries, newEntry],
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
+        });
+
+        await batch.commit();
       }
-      setRowInputs({});
-      showToast(`✓ Saved stock entries for ${savedCount} products!`, "success");
+
+      const savedCount = bulkEnteredProducts.length;
+      setRowDrafts({});
+      setApplyAllQtyInput("");
+      setIsBulkEditToday(false);
+      showToast(`✓ Successfully saved stock for ${savedCount} products!`, "success");
     } catch (err: any) {
-      console.error("Bulk save error:", err);
-      showToast("Error saving stock entries: " + err.message, "error");
+      console.error("Save all stock error:", err);
+      showToast("Error saving all items: " + err.message, "error");
     } finally {
       setIsSavingAll(false);
     }
   };
 
-  // Open adjustment modal
-  const handleOpenAdjustment = (product: ProductItem, defaultType: "inward" | "set" | "spoilage" = "inward") => {
-    setAdjustingProduct(product);
-    setAdjustDate(new Date().toISOString().split("T")[0]);
-    setAdjustType(defaultType === "set" ? "set" : defaultType === "spoilage" ? "spoilage" : "inward");
-    setAdjustQuantity("");
-    setAdjustNote("");
+  // Open individual "+" Modal (Tray selected by default!)
+  const handleOpenPlusModal = (product: ProductItem, initialMode: StockActionMode = "increase") => {
+    setPlusModalProduct(product);
+    setPlusMode(initialMode);
+    setPlusUnit("Tray"); // Always defaults to Tray as requested
+    setPlusQuantity("");
   };
 
-  // Submit Stock Inward / Adjustment to Firestore
-  const handleSubmitAdjustment = async (e: React.FormEvent) => {
+  const handleSubmitPlusModal = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!adjustingProduct || !selectedStoreId) return;
+    if (!plusModalProduct || !selectedStoreId) return;
 
-    const numQty = Number(adjustQuantity);
-    if (isNaN(numQty) || numQty <= 0) {
-      showToast("Please enter a valid quantity greater than 0", "error");
+    const numQty = Number(plusQuantity);
+    if (plusQuantity === "" || isNaN(numQty) || (plusMode === "set" ? numQty < 0 : numQty <= 0)) {
+      showToast("Please enter a valid quantity", "error");
       return;
     }
 
-    setIsSubmitting(true);
+    setIsSubmittingModal(true);
     try {
-      const invDocId = `${selectedStoreId}_${adjustingProduct.id}`;
-      const existingInv = inventoryMap.get(invDocId);
-      const currentQty = existingInv?.quantity || 0;
-
-      let newQty = 0;
-      if (adjustType === "inward") {
-        newQty = currentQty + numQty;
-      } else if (adjustType === "spoilage") {
-        newQty = Math.max(0, currentQty - numQty);
-      } else {
-        // "set" (exact count)
-        newQty = numQty;
-      }
-
-      const newCalculatedKg = calculateKg(adjustingProduct, newQty);
-
-      await setDoc(
-        doc(db, "store_inventory", invDocId),
-        {
-          storeId: selectedStoreId,
-          storeName: currentStore?.name || "Store",
-          productId: adjustingProduct.id,
-          productName: adjustingProduct.name,
-          quantity: newQty,
-          calculatedKg: newCalculatedKg,
-          unit: adjustingProduct.unit,
-          lastDate: adjustDate,
-          lastUpdated: serverTimestamp(),
-          lastNote:
-            adjustNote.trim() ||
-            `${adjustType === "inward" ? "+ Inward" : adjustType === "spoilage" ? "- Spoilage" : "= Count"} of ${numQty} ${adjustingProduct.unit} on ${adjustDate}`,
-        },
-        { merge: true }
-      );
-
+      const res = await persistSingleTodayStock(plusModalProduct, plusMode, numQty, plusUnit);
+      const actionText = plusMode === "increase" ? "Added" : plusMode === "decrease" ? "Decreased" : "Set";
       showToast(
-        `Updated stock for "${adjustingProduct.name}": now ${newQty} ${adjustingProduct.unit} (~${newCalculatedKg} KG)`,
+        `✓ ${plusModalProduct.name}: ${actionText} ${numQty} ${plusUnit} • Stock now: ${res?.nextNativeQty} ${plusModalProduct.unit} (~${res?.nextKg} KG)`,
         "success"
       );
-      setAdjustingProduct(null);
+      setPlusModalProduct(null);
     } catch (err: any) {
-      console.error("Save stock error:", err);
-      showToast("Error updating stock: " + err.message, "error");
+      showToast("Failed to update stock: " + err.message, "error");
     } finally {
-      setIsSubmitting(false);
+      setIsSubmittingModal(false);
     }
   };
 
+  const handleJumpToToday = () => {
+    const now = new Date();
+    setSelectedYear(now.getFullYear());
+    setSelectedMonth(now.getMonth() + 1);
+    setTimeout(() => scrollToTodayColumn("smooth"), 100);
+  };
+
   return (
-    <div className="p-4 md:p-6 lg:p-8 w-full space-y-6">
-      {/* Top Header */}
+    <div className="p-4 md:p-5 w-full h-[calc(100vh-49px)] flex flex-col gap-3.5 overflow-hidden bg-slate-50/40">
+      {/* 1. Header Bar */}
       <div
-        className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b"
+        className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b shrink-0"
         style={{ borderColor: "var(--color-border-subtle)" }}
       >
         <div>
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2.5 flex-wrap">
             <div
               className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
               style={{
@@ -588,10 +931,10 @@ export default function StoreStockEntryPage() {
               <ArrowDownToLine size={18} />
             </div>
             <h1
-              className="text-2xl text-[var(--color-text-primary)] tracking-tight"
+              className="text-xl sm:text-2xl text-[var(--color-text-primary)] tracking-tight"
               style={{ fontWeight: 500 }}
             >
-              Store Stock Entry
+              Store Stock Analysis
             </h1>
             <span
               className="px-2 py-0.5 text-xs rounded font-normal font-mono"
@@ -608,26 +951,20 @@ export default function StoreStockEntryPage() {
               Live Sync
             </span>
           </div>
-          <p
-            className="text-xs mt-1"
-            style={{ color: "var(--color-text-muted)" }}
-          >
-            Store-wise available stock: piece/tray/litre to KG conversion, inward receipts, and live POS deductions.
+          <p className="text-xs mt-1" style={{ color: "var(--color-text-muted)" }}>
+            Monthly store stock tracker • Only today&apos;s date ({todayStr}) is active for Tray/KG/Piece entry &amp; editing
           </p>
         </div>
 
-        {/* Store Selector & Metrics */}
-        <div className="flex flex-wrap items-center gap-2.5 text-xs">
-          {/* Outlet Selector Dropdown */}
-          <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-lg p-1">
-            <span className="text-[11px] font-medium text-slate-500 px-1 flex items-center gap-1">
-              <Store size={13} className="text-[#348bdd]" />
-              Store:
-            </span>
+        {/* Store, Year & Month Selectors + Metrics */}
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          {/* Store Selector */}
+          <div className="flex items-center gap-1.5 bg-white border border-slate-200 rounded-lg px-2 py-1 shadow-2xs">
+            <Store size={13} className="text-[#348bdd] shrink-0" />
             <select
               value={selectedStoreId}
               onChange={(e) => setSelectedStoreId(e.target.value)}
-              className="bg-white border border-slate-200 rounded px-2.5 py-1 text-xs text-slate-800 font-medium focus:outline-none focus:ring-1 focus:ring-[#348bdd] cursor-pointer shadow-2xs"
+              className="bg-transparent text-xs text-slate-800 font-medium focus:outline-none cursor-pointer"
             >
               {stores.map((s) => (
                 <option key={s.id} value={s.id}>
@@ -637,754 +974,925 @@ export default function StoreStockEntryPage() {
             </select>
           </div>
 
-          {/* Metric Pills */}
-          <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg border bg-blue-50/50 border-blue-200 text-blue-900 shadow-2xs">
-            <Scale size={14} className="text-[#348bdd]" />
-            <div className="flex flex-col">
-              <span className="text-[9px] text-blue-600 uppercase font-mono">Total Stock</span>
-              <span className="font-semibold text-xs font-mono">
-                {summaryMetrics.totalStockKg} KG
-              </span>
-            </div>
+          {/* Year & Month Selection (Defaults to Current Year & Current Month) */}
+          <div className="flex items-center gap-1.5 bg-white border border-slate-200 rounded-lg px-2.5 py-1 shadow-2xs">
+            <Calendar size={13} className="text-[#348bdd] shrink-0" />
+            <select
+              value={selectedMonth}
+              onChange={(e) => {
+                setSelectedMonth(Number(e.target.value));
+                setIsBulkEditToday(false);
+                setInlineEditProductId(null);
+              }}
+              className="bg-transparent text-xs text-slate-800 font-medium focus:outline-none cursor-pointer"
+              aria-label="Select Month"
+            >
+              {MONTH_NAMES.map((mName, idx) => (
+                <option key={mName} value={idx + 1}>
+                  {mName}
+                </option>
+              ))}
+            </select>
+            <span className="text-slate-300">/</span>
+            <select
+              value={selectedYear}
+              onChange={(e) => {
+                setSelectedYear(Number(e.target.value));
+                setIsBulkEditToday(false);
+                setInlineEditProductId(null);
+              }}
+              className="bg-transparent text-xs font-mono text-slate-800 font-semibold focus:outline-none cursor-pointer"
+              aria-label="Select Year"
+            >
+              {yearOptions.map((y) => (
+                <option key={y} value={y}>
+                  {y}
+                </option>
+              ))}
+            </select>
           </div>
 
-          <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg border bg-amber-50/60 border-amber-200 text-amber-800 shadow-2xs">
-            <AlertTriangle size={14} className="text-amber-600" />
-            <div className="flex flex-col">
-              <span className="text-[9px] text-amber-600 uppercase font-mono">Low Stock (&lt;5 KG)</span>
-              <span className="font-semibold text-xs font-mono">
-                {summaryMetrics.lowStockCount} items
-              </span>
-            </div>
+          {/* Jump to Today Button */}
+          <button
+            type="button"
+            onClick={handleJumpToToday}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-sky-200 bg-sky-50 hover:bg-sky-100 text-[#348bdd] font-medium transition-colors cursor-pointer shadow-2xs"
+            title="Scroll horizontally to Today's date column"
+          >
+            <CalendarCheck size={13} />
+            <span>Today</span>
+          </button>
+
+          {/* Total Stock Pill */}
+          <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-lg border bg-blue-50/50 border-blue-200 text-blue-900 shadow-2xs">
+            <Scale size={13} className="text-[#348bdd]" />
+            <span className="font-mono font-semibold text-xs">{summaryMetrics.totalStockKg} KG</span>
           </div>
+
+          {summaryMetrics.lowStockCount > 0 && (
+            <div className="hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-lg border bg-amber-50 border-amber-200 text-amber-800 shadow-2xs">
+              <AlertTriangle size={13} className="text-amber-600" />
+              <span className="font-mono font-medium text-xs">{summaryMetrics.lowStockCount} low</span>
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Search and Filters Toolbar */}
-      <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
-        {/* Left: Category Filter Pills */}
-        <div className="flex items-center gap-1 overflow-x-auto max-w-xl pb-0.5">
-          <button
-            onClick={() => setCategoryFilter("all")}
-            className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors cursor-pointer shrink-0 ${
-              categoryFilter === "all"
-                ? "bg-[#348bdd] text-white shadow-2xs"
-                : "text-slate-600 hover:bg-slate-100"
-            }`}
+      {/* 2. Search, Category Filter & Bulk Action Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
+          {/* Product Search */}
+          <div
+            className="flex items-center gap-2 px-3 py-1.5 rounded-lg border bg-white w-56 sm:w-64 shadow-2xs"
+            style={{ borderColor: "var(--color-border-base)" }}
           >
-            All Categories ({products.length})
-          </button>
-          {categories.map((cat) => (
-            <button
-              key={cat}
-              onClick={() => setCategoryFilter(cat)}
-              className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors cursor-pointer shrink-0 ${
-                categoryFilter === cat
-                  ? "bg-[#348bdd] text-white shadow-2xs"
-                  : "text-slate-600 hover:bg-slate-100"
-              }`}
-            >
-              {cat}
-            </button>
-          ))}
+            <Search size={13} className="text-slate-400 shrink-0" />
+            <input
+              type="text"
+              placeholder="Search name, barcode..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="w-full text-xs bg-transparent focus:outline-none text-slate-800"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                className="text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X size={12} />
+              </button>
+            )}
+          </div>
+
+          {/* Category Dropdown */}
+          <select
+            value={categoryFilter}
+            onChange={(e) => setCategoryFilter(e.target.value)}
+            className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-700 font-medium focus:outline-none focus:ring-1 focus:ring-[#348bdd] cursor-pointer shadow-2xs"
+          >
+            <option value="all">All Categories ({products.length})</option>
+            {categories.map((cat) => (
+              <option key={cat} value={cat}>
+                {cat}
+              </option>
+            ))}
+          </select>
         </div>
 
-        {/* Right: Stock Status, Search & View Mode Switcher */}
-        <div className="flex flex-wrap items-center gap-2.5 text-xs">
-          {enteredItemsCount > 0 && (
+        {/* Bulk Controls Toolbar when Bulk Edit All is Active on Today */}
+        {isViewingCurrentMonth && isBulkEditToday && (
+          <div className="flex flex-wrap items-center gap-2 bg-white border border-sky-200 rounded-xl px-3 py-1.5 shadow-xs animate-in fade-in duration-150">
+            <span className="text-[11px] font-mono font-semibold text-[#1d5f9f]">
+              For All Items:
+            </span>
+
+            {/* Global Action Mode Switcher (Increase / Decrease / Set) */}
+            <div className="flex items-center border border-slate-200 rounded-lg p-0.5 bg-slate-50 text-[11px] font-medium">
+              <button
+                type="button"
+                onClick={() => handleSetAllRowsMode("increase")}
+                className={`px-2 py-0.5 rounded-md flex items-center gap-1 cursor-pointer transition-colors ${
+                  globalBulkMode === "increase"
+                    ? "bg-emerald-600 text-white shadow-2xs"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                <Plus size={11} />
+                <span>Increase</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSetAllRowsMode("decrease")}
+                className={`px-2 py-0.5 rounded-md flex items-center gap-1 cursor-pointer transition-colors ${
+                  globalBulkMode === "decrease"
+                    ? "bg-rose-600 text-white shadow-2xs"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                <Minus size={11} />
+                <span>Decrease</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSetAllRowsMode("set")}
+                className={`px-2 py-0.5 rounded-md flex items-center gap-1 cursor-pointer transition-colors ${
+                  globalBulkMode === "set"
+                    ? "bg-[#348bdd] text-white shadow-2xs"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                <Equal size={11} />
+                <span>Set</span>
+              </button>
+            </div>
+
+            {/* Global Unit Selector */}
+            <select
+              value={globalBulkUnit}
+              onChange={(e) => handleSetAllRowsUnit(e.target.value as InputUnit)}
+              className="px-2 py-1 text-xs border border-slate-200 rounded-lg bg-white text-slate-700 font-medium focus:outline-none focus:ring-1 focus:ring-[#348bdd] cursor-pointer"
+              title="Set unit for all rows"
+            >
+              <option value="Tray">Tray (Default)</option>
+              <option value="KG">KG</option>
+              <option value="piece">piece</option>
+              <option value="litre">litre</option>
+            </select>
+
+            {/* Quick Auto-Fill Qty for All + 0 Tray Preset */}
+            <div className="flex items-center gap-1.5">
+              <input
+                type="number"
+                min="0"
+                step="any"
+                placeholder={`Qty for all (${globalBulkUnit})...`}
+                value={applyAllQtyInput}
+                onChange={(e) => handleBulkQtyInputChange(e.target.value)}
+                onWheel={(e) => e.currentTarget.blur()}
+                className="w-32 px-2.5 py-1 text-xs font-mono font-semibold border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-1 focus:ring-[#348bdd]"
+              />
+              <button
+                type="button"
+                onClick={handleSetAllZeroTrayPreset}
+                className="px-2 py-1 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-[11px] font-mono font-semibold text-rose-700 cursor-pointer"
+                title="Set all items to 0 Tray (click Save All to apply)"
+              >
+                0 Tray All
+              </button>
+            </div>
+
+            {/* Save All Button */}
             <button
               type="button"
-              disabled={isSavingAll}
-              onClick={handleSaveAllEnteredStock}
-              className="flex items-center gap-1.5 px-3 py-1 rounded-md bg-[#348bdd] hover:bg-[#277ecf] text-white text-xs font-medium transition-colors shadow-2xs cursor-pointer shrink-0 disabled:opacity-50"
+              disabled={isSavingAll || bulkEnteredProducts.length === 0}
+              onClick={handleSaveAllToday}
+              className="flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#348bdd] hover:bg-[#2b7bc4] text-white text-xs font-medium shadow-2xs cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
               {isSavingAll ? (
                 <>
-                  <Loader2 size={13} className="animate-spin" />
+                  <Loader2 size={12} className="animate-spin" />
                   <span>Saving...</span>
                 </>
               ) : (
                 <>
                   <CheckCircle2 size={13} />
-                  <span>Add All ({enteredItemsCount})</span>
+                  <span>Save All ({bulkEnteredProducts.length})</span>
                 </>
               )}
             </button>
-          )}
 
-          <select
-            value={stockStatusFilter}
-            onChange={(e) => setStockStatusFilter(e.target.value as any)}
-            className="bg-white border border-slate-200 rounded-md px-2.5 py-1 text-xs text-slate-700 font-medium focus:outline-none focus:ring-1 focus:ring-[#348bdd] cursor-pointer shadow-2xs"
-          >
-            <option value="all">All Stock Statuses</option>
-            <option value="in_stock">In Stock (&gt; 0)</option>
-            <option value="low_stock">Low Stock (&lt; 5 KG)</option>
-            <option value="out_of_stock">Out of Stock (0)</option>
-          </select>
-
-          <div
-            className="flex items-center gap-2 px-3 py-1 rounded-md border bg-white w-48 sm:w-56"
-            style={{ borderColor: "var(--color-border-base)" }}
-          >
-            <Search size={13} style={{ color: "var(--color-text-muted)" }} />
-            <input
-              type="text"
-              placeholder="Search product..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full text-xs bg-transparent focus:outline-none"
-              style={{ color: "var(--color-text-primary)" }}
-            />
-          </div>
-
-          {/* View Mode Switcher */}
-          <div className="flex items-center border border-slate-200 rounded-lg p-0.5 bg-slate-50 shadow-2xs">
             <button
               type="button"
-              onClick={() => setViewMode("card")}
-              className={`p-1.5 rounded-md transition-all cursor-pointer ${
-                viewMode === "card"
-                  ? "bg-white text-[#348bdd] shadow-2xs font-semibold"
-                  : "text-slate-400 hover:text-slate-700"
-              }`}
-              title="Card View (Default)"
+              onClick={() => setIsBulkEditToday(false)}
+              className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              title="Close bulk edit mode"
             >
-              <LayoutGrid size={14} />
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode("table")}
-              className={`p-1.5 rounded-md transition-all cursor-pointer ${
-                viewMode === "table"
-                  ? "bg-white text-[#348bdd] shadow-2xs font-semibold"
-                  : "text-slate-400 hover:text-slate-700"
-              }`}
-              title="Table View"
-            >
-              <List size={14} />
+              <X size={14} />
             </button>
           </div>
-        </div>
+        )}
       </div>
 
-      {/* Main Content: Card Grid (Default) or Table */}
-      {isLoading ? (
-        <div
-          className="rounded-xl border bg-white py-20 flex flex-col items-center justify-center gap-3 shadow-xs"
-          style={{ borderColor: "var(--color-border-base)" }}
-        >
-          <Loader2
-            size={24}
-            className="animate-spin"
-            style={{ color: "var(--color-brand-primary)" }}
-          />
-          <span className="text-xs" style={{ color: "var(--color-text-muted)" }}>
-            Loading store inventory...
-          </span>
-        </div>
-      ) : stockRows.length === 0 ? (
-        <div
-          className="rounded-xl border bg-white py-20 flex flex-col items-center justify-center text-center p-6 shadow-xs"
-          style={{ borderColor: "var(--color-border-base)" }}
-        >
-          <div
-            className="w-12 h-12 rounded-full flex items-center justify-center mb-3"
-            style={{
-              backgroundColor: "var(--color-bg-subtle)",
-              color: "var(--color-text-muted)",
-            }}
-          >
-            <Boxes size={22} />
+      {/* 3. Monthly Matrix Table (Sticky Product Column + Horizontal Date Columns) */}
+      <div
+        className="flex-1 min-h-0 rounded-xl border bg-white shadow-xs flex flex-col overflow-hidden"
+        style={{ borderColor: "var(--color-border-base)" }}
+      >
+        {isLoading ? (
+          <div className="flex-1 flex flex-col items-center justify-center gap-3 py-20">
+            <Loader2
+              size={24}
+              className="animate-spin"
+              style={{ color: "var(--color-brand-primary)" }}
+            />
+            <span className="text-xs" style={{ color: "var(--color-text-muted)" }}>
+              Loading monthly store stock analysis...
+            </span>
           </div>
-          <h3
-            className="text-sm text-[var(--color-text-primary)]"
-            style={{ fontWeight: 500 }}
-          >
-            No Products Found
-          </h3>
-          <p className="text-xs mt-1 max-w-sm" style={{ color: "var(--color-text-muted)" }}>
-            No products match your current category or search filters.
-          </p>
-        </div>
-      ) : viewMode === "card" ? (
-        /* CARD UI GRID (Simplified: Image, Name, Adjust Button) */
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5">
-          {stockRows.map(({ product, currentQty, calculatedKg }, idx) => {
-            const isOutOfStock = currentQty <= 0;
-            const isLowStock = !isOutOfStock && calculatedKg < 5;
-
-            return (
-              <div
-                key={`${product.id}_${idx}`}
-                className="bg-white rounded-2xl border border-slate-200 hover:border-[#348bdd]/50 hover:shadow-md transition-all duration-200 flex flex-col justify-between overflow-hidden group shadow-2xs"
-              >
-                {/* 1. Product Image & Stock Badge */}
-                <div className="relative aspect-square w-full bg-slate-100 overflow-hidden">
-                  {product.imageUrl ? (
-                    <img
-                      src={product.imageUrl}
-                      alt={product.name}
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                      onError={(e) => {
-                        (e.target as HTMLImageElement).src = "/logo.png";
-                      }}
-                    />
-                  ) : (
-                    <div className="w-full h-full flex items-center justify-center bg-slate-100 text-slate-300">
-                      <Boxes size={34} />
-                    </div>
-                  )}
-
-                  {/* Stock Status Badge */}
-                  <span
-                    className={`absolute bottom-2 right-2 px-2 py-0.5 rounded-md font-mono text-[10px] font-bold shadow-xs backdrop-blur-xs ${
-                      isOutOfStock
-                        ? "bg-rose-500/90 text-white"
-                        : isLowStock
-                        ? "bg-amber-500/90 text-white"
-                        : "bg-black/65 text-white"
-                    }`}
+        ) : stockRows.length === 0 ? (
+          <div className="flex-1 flex flex-col items-center justify-center text-center p-6">
+            <div className="w-12 h-12 rounded-full bg-slate-100 text-slate-400 flex items-center justify-center mb-3">
+              <Boxes size={22} />
+            </div>
+            <h3 className="text-sm font-medium text-slate-800">No Matching Products</h3>
+            <p className="text-xs text-slate-500 mt-1">
+              Try clearing your search query or changing the category filter.
+            </p>
+          </div>
+        ) : (
+          <div ref={tableScrollRef} className="flex-1 overflow-auto relative">
+            <table className="w-max min-w-full border-collapse text-xs text-left">
+              <thead>
+                <tr>
+                  {/* Sticky Top-Left Product Header */}
+                  <th
+                    className="sticky top-0 left-0 z-40 bg-slate-50 border-b border-r-2 border-slate-200 px-3.5 py-2.5 text-left align-middle shadow-[4px_0_8px_-4px_rgba(0,0,0,0.08)]"
+                    style={{ width: STICKY_COL_WIDTH, minWidth: STICKY_COL_WIDTH }}
                   >
-                    {currentQty} {product.unit}
-                  </span>
-                </div>
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <div className="text-xs font-semibold text-slate-800">Product Details</div>
+                        <div className="text-[10px] font-mono text-slate-400">
+                          Image • Name • Price • Barcode
+                        </div>
+                      </div>
+                      <span className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-mono text-slate-500">
+                        {stockRows.length}
+                      </span>
+                    </div>
+                  </th>
 
-                {/* 2. Product Name & Adjust Button */}
-                <div className="p-3 flex flex-col justify-between flex-1 space-y-2.5 bg-white">
-                  <div>
-                    <h3
-                      className="font-bold text-xs sm:text-sm text-slate-900 group-hover:text-[#348bdd] transition-colors line-clamp-2 leading-tight"
-                      title={product.name}
-                    >
-                      {product.name}
-                    </h3>
-                    <p className="text-[10px] text-slate-400 font-mono mt-0.5 truncate">
-                      {product.categoryName || "General"}
-                    </p>
-                  </div>
+                  {/* Date Columns Headers (1 .. daysInMonth) */}
+                  {monthDays.map((dayInfo) => {
+                    const isTodayColExpanded =
+                      dayInfo.isToday && (isBulkEditToday || inlineEditProductId !== null);
+                    const colWidth = dayInfo.isToday
+                      ? isTodayColExpanded
+                        ? 275
+                        : 185
+                      : 118;
 
-                  {/* Adjust Button */}
-                  <button
-                    type="button"
-                    onClick={() => handleOpenAdjustment(product)}
-                    className="w-full py-2 px-3 rounded-xl bg-[#348bdd] hover:bg-[#2b7bc4] active:scale-[0.98] text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-2xs transition-all cursor-pointer"
-                  >
-                    <SlidersHorizontal size={13} className="stroke-[2.5]" />
-                    <span>Adjust Stock</span>
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      ) : (
-        /* TABLE VIEW */
-        <div
-          className="rounded-lg border bg-white overflow-hidden shadow-xs"
-          style={{ borderColor: "var(--color-border-base)" }}
-        >
-          <div className="overflow-x-auto border-t" style={{ borderColor: "var(--color-border-base)" }}>
-            <table className="w-full text-left text-xs border-collapse">
-              <thead
-                className="border-b select-none sticky top-0 z-10"
-                style={{
-                  backgroundColor: "var(--color-bg-surface)",
-                  borderColor: "var(--color-border-base)",
-                  color: "var(--color-text-secondary)",
-                }}
-              >
-                <tr className="divide-x divide-slate-200 text-[11px]">
-                  <th className="px-3.5 py-2 font-medium bg-slate-50/50 min-w-[220px]">
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-medium text-slate-800">product_name</span>
-                      <span className="text-[10px] font-mono text-slate-400">text</span>
-                    </div>
-                  </th>
-                  <th className="px-3.5 py-2 font-medium bg-sky-50/50 text-[#1d5f9f] min-w-[280px]">
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-medium">enter_stock</span>
-                      <span className="text-[10px] font-mono text-sky-600">qty &amp; unit</span>
-                    </div>
-                  </th>
-                  <th className="px-3.5 py-2 font-medium bg-slate-50/50 text-center min-w-[130px]">
-                    <div className="flex items-center justify-center gap-1.5">
-                      <span className="font-medium text-slate-800">inflow_kg</span>
-                      <span className="text-[10px] font-mono text-slate-400">numeric</span>
-                    </div>
-                  </th>
-                  <th className="px-3.5 py-2 font-medium bg-slate-50/50 text-right min-w-[140px]">
-                    <div className="flex items-center justify-end gap-1.5">
-                      <span className="font-medium text-slate-800">available_stock</span>
-                      <span className="text-[10px] font-mono text-slate-400">numeric</span>
-                    </div>
-                  </th>
-                  <th className="px-3.5 py-2 font-medium bg-slate-50/50 min-w-[110px]">
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-medium text-slate-800">category</span>
-                      <span className="text-[10px] font-mono text-slate-400">text</span>
-                    </div>
-                  </th>
-                  <th className="px-3.5 py-2 font-medium bg-slate-50/50 text-center min-w-[140px]">
-                    <div className="flex items-center justify-center gap-1.5">
-                      <span className="font-medium text-slate-800">conversion</span>
-                      <span className="text-[10px] font-mono text-slate-400">ratio</span>
-                    </div>
-                  </th>
-                  <th className="px-3.5 py-2 font-medium bg-slate-50/50 text-center min-w-[100px]">
-                    <div className="flex items-center justify-center gap-1.5">
-                      <span className="font-medium text-slate-800">status</span>
-                      <span className="text-[10px] font-mono text-slate-400">badge</span>
-                    </div>
-                  </th>
-                  <th className="px-3 py-2 font-medium text-center bg-slate-50/50 w-20">
-                    <div className="flex items-center justify-center gap-1">
-                      <span className="font-medium text-slate-800">adjust</span>
-                      <span className="text-[10px] font-mono text-slate-400">menu</span>
-                    </div>
-                  </th>
+                    return (
+                      <th
+                        key={dayInfo.dateStr}
+                        ref={dayInfo.isToday ? todayHeaderRef : undefined}
+                        style={{ width: colWidth, minWidth: colWidth }}
+                        className={`sticky top-0 z-30 border-b border-r px-2.5 py-2 text-center align-middle transition-colors ${
+                          dayInfo.isToday
+                            ? "bg-blue-50 border-x-2 border-t-2 border-[#348bdd]/50 border-b-[#348bdd]/40 text-[#1d5f9f]"
+                            : "bg-slate-50 border-slate-200 text-slate-500"
+                        }`}
+                      >
+                        <div className="flex flex-col items-center gap-1">
+                          <div className="flex items-center justify-center gap-1.5 w-full">
+                            <span className={`font-semibold text-xs ${dayInfo.isToday ? "text-[#1d5f9f]" : "text-slate-600"}`}>
+                              {dayInfo.headerLabel}
+                            </span>
+                            <span className="text-[10px] font-mono opacity-75">
+                              ({dayInfo.weekday})
+                            </span>
+                          </div>
+
+                          {dayInfo.isToday ? (
+                            <div className="flex items-center justify-center gap-1.5 w-full pt-0.5">
+                              <span className="px-1.5 py-0.2 rounded-full bg-[#348bdd] text-white text-[9px] font-mono font-bold uppercase tracking-wide">
+                                Today
+                              </span>
+
+                              {/* Column Header '+' button -> Enable Edit for All Items */}
+                              <button
+                                type="button"
+                                onClick={handleToggleBulkEditAll}
+                                className={`px-2 py-0.5 rounded-md text-[10px] font-medium flex items-center gap-1 transition-all cursor-pointer shadow-2xs border ${
+                                  isBulkEditToday
+                                    ? "bg-slate-800 text-white border-slate-800"
+                                    : "bg-white hover:bg-[#348bdd] text-[#348bdd] hover:text-white border-[#348bdd]/40"
+                                }`}
+                                title={
+                                  isBulkEditToday
+                                    ? "Exit bulk edit all mode"
+                                    : "Enable edit for all items at once"
+                                }
+                              >
+                                {isBulkEditToday ? (
+                                  <>
+                                    <X size={10} />
+                                    <span>Close All</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Plus size={11} className="stroke-[2.5]" />
+                                    <span>Edit All</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="flex items-center justify-center gap-1 text-[9px] font-mono text-slate-400">
+                              <Lock size={9} />
+                              <span>{dayInfo.isPast ? "Past (Locked)" : "Upcoming"}</span>
+                            </div>
+                          )}
+                        </div>
+                      </th>
+                    );
+                  })}
                 </tr>
               </thead>
+
               <tbody className="divide-y divide-slate-200">
-                {stockRows.map(({ product, currentQty, calculatedKg, lastNote }, idx) => {
+                {stockRows.map(({ product, currentQty, calculatedKg }, idx) => {
                   const isOutOfStock = currentQty <= 0;
                   const isLowStock = !isOutOfStock && calculatedKg < 5;
-                  const rowInput = getRowInput(product);
-                  const enteredNum = Number(rowInput.quantity) || 0;
-                  const enteredKg = convertInputToKg(product, enteredNum, rowInput.unit);
+                  const trayCount = getTrayCount(product, currentQty, calculatedKg);
+                  const isPieceOrLitre =
+                    product.unit.toLowerCase() === "piece" ||
+                    product.unit.toLowerCase().includes("litre") ||
+                    product.unit.toLowerCase() === "ltr";
+                  const isRowInlineEditing = isBulkEditToday || inlineEditProductId === product.id;
+                  const draft = getDraftForRow(product.id);
+                  const draftQtyNum = Number(draft.quantity) || 0;
+                  const draftKgPreview =
+                    draftQtyNum > 0 ? convertInputToKg(product, draftQtyNum, draft.unit) : 0;
 
                   return (
-                    <tr
-                      key={`${product.id}_${idx}`}
-                      className="divide-x divide-slate-200 hover:bg-slate-50/70 transition-colors"
-                    >
-                      {/* 1. Product Name & Image */}
-                      <td className="py-2.5 px-3">
+                    <tr key={`${product.id}_${idx}`} className="group hover:bg-slate-50/60">
+                      {/* Sticky Left Column: Product Image, Name, Price & Barcode */}
+                      <td
+                        className="sticky left-0 z-20 bg-white group-hover:bg-slate-50 border-r-2 border-slate-200 px-3 py-2.5 align-middle shadow-[4px_0_8px_-4px_rgba(0,0,0,0.08)] transition-colors"
+                        style={{ width: STICKY_COL_WIDTH, minWidth: STICKY_COL_WIDTH }}
+                      >
                         <div className="flex items-center gap-2.5">
-                          <div className="w-9 h-9 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-center overflow-hidden shrink-0 shadow-2xs">
+                          {/* Product Image */}
+                          <div className="w-11 h-11 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-center overflow-hidden shrink-0 shadow-2xs">
                             {product.imageUrl ? (
                               <img
                                 src={product.imageUrl}
                                 alt={product.name}
                                 className="w-full h-full object-cover"
+                                onError={(e) => {
+                                  (e.target as HTMLImageElement).src = "/logo.png";
+                                }}
                               />
                             ) : (
                               <Boxes size={18} className="text-slate-300" />
                             )}
                           </div>
-                          <div>
-                            <div className="font-medium text-slate-900 text-xs">
+
+                          {/* Name, Price & Barcode */}
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div
+                              className="font-semibold text-xs text-slate-900 truncate leading-tight"
+                              title={product.name}
+                            >
                               {product.name}
                             </div>
-                            <div className="text-[10px] font-mono text-slate-400">
-                              ₹{product.amount} / {product.unit}
-                              {product.barcode && ` • ${product.barcode}`}
+
+                            <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
+                              <span className="font-bold text-slate-800 bg-slate-100 px-1.5 py-0.5 rounded">
+                                ₹{product.amount}/{product.unit}
+                              </span>
+                              {product.barcode && (
+                                <span className="flex items-center gap-0.5 text-[#348bdd] bg-blue-50 px-1.5 py-0.5 rounded border border-blue-100">
+                                  <Barcode size={9} />
+                                  <span>{product.barcode}</span>
+                                </span>
+                              )}
                             </div>
                           </div>
                         </div>
                       </td>
 
-                      {/* 2. Direct Stock Entry (Input & Unit selector right next to Product Name) */}
-                      <td className="py-2 px-3 bg-sky-50/15">
-                        <div className="flex items-center gap-1.5">
-                          {/* Mode Toggle (+ Inward vs = Set) */}
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleRowInputChange(
-                                product.id,
-                                "mode",
-                                rowInput.mode === "inward" ? "set" : "inward",
-                                product.unit
-                              )
-                            }
-                            className={`px-1.5 py-1 rounded text-[10px] font-mono font-medium transition-colors cursor-pointer border shrink-0 ${
-                              rowInput.mode === "inward"
-                                ? "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100"
-                                : "bg-purple-50 text-purple-700 border-purple-200 hover:bg-purple-100"
-                            }`}
-                            title={
-                              rowInput.mode === "inward"
-                                ? "Mode: + Inward (Adds to current stock). Click to switch to = Set Count."
-                                : "Mode: = Set Exact Count (Overrides stock). Click to switch to + Inward."
-                            }
+                      {/* Date Columns (Past = Disabled, Today = Enabled, Future = Disabled) */}
+                      {monthDays.map((dayInfo) => {
+                        const logId = `${selectedStoreId}_${dayInfo.dateStr}_${product.id}`;
+                        const dayLog = dailyLogsMap.get(logId);
+
+                        if (!dayInfo.isToday) {
+                          // DISABLED CELL (Past or Future)
+                          const pastTrayCount = dayLog
+                            ? getTrayCount(product, dayLog.closingQtyNative, dayLog.closingKg)
+                            : 0;
+                          return (
+                            <td
+                              key={dayInfo.dateStr}
+                              className="border-r border-slate-200/80 bg-slate-50/70 px-2 py-2 text-center align-middle text-slate-400 select-none opacity-85"
+                            >
+                              {dayLog ? (
+                                <div className="flex flex-col items-center gap-0.5">
+                                  <span className="text-sm font-bold font-mono text-slate-700 leading-tight">
+                                    {pastTrayCount}{" "}
+                                    <span className="text-[10px] font-medium text-slate-500">
+                                      {pastTrayCount === 1 ? "Tray" : "Trays"}
+                                    </span>
+                                  </span>
+                                  <span className="text-[10px] font-mono text-slate-500">
+                                    {dayLog.closingKg} KG
+                                  </span>
+                                  {dayLog.lastInputQty !== undefined && (
+                                    <span
+                                      className={`px-1.5 py-0.2 rounded text-[9px] font-mono border ${
+                                        dayLog.lastMode === "decrease"
+                                          ? "bg-rose-50 text-rose-600 border-rose-200"
+                                          : dayLog.lastMode === "set"
+                                          ? "bg-slate-100 text-slate-600 border-slate-200"
+                                          : "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                      }`}
+                                    >
+                                      {dayLog.lastMode === "decrease"
+                                        ? "-"
+                                        : dayLog.lastMode === "set"
+                                        ? "="
+                                        : "+"}
+                                      {dayLog.lastInputQty} {dayLog.lastInputUnit}
+                                    </span>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="text-slate-300 font-mono text-xs">—</span>
+                              )}
+                            </td>
+                          );
+                        }
+
+                        // ENABLED TODAY CELL
+                        return (
+                          <td
+                            key={dayInfo.dateStr}
+                            className="border-x-2 border-[#348bdd]/30 bg-sky-50/20 px-2.5 py-2 align-middle"
                           >
-                            {rowInput.mode === "inward" ? "+ Inward" : "= Set"}
-                          </button>
+                            <div className="flex flex-col gap-1.5">
+                              {/* Big Bold Tray Count + Smaller Single KG Count */}
+                              <div className="flex items-start justify-between gap-1.5">
+                                <div>
+                                  <div
+                                    className={`text-base font-extrabold font-mono leading-none ${
+                                      isOutOfStock
+                                        ? "text-rose-600"
+                                        : isLowStock
+                                        ? "text-amber-700"
+                                        : "text-slate-900"
+                                    }`}
+                                  >
+                                    {trayCount}{" "}
+                                    <span className="text-[11px] font-semibold opacity-75">
+                                      {trayCount === 1 ? "Tray" : "Trays"}
+                                    </span>
+                                  </div>
+                                  <div className="text-[11px] font-mono text-slate-500 mt-1">
+                                    {calculatedKg} KG
+                                    {isPieceOrLitre ? ` • ${currentQty} ${product.unit}` : ""}
+                                  </div>
+                                </div>
 
-                          {/* Numeric Quantity Input */}
-                          <input
-                            type="number"
-                            step="any"
-                            min="0"
-                            placeholder="0"
-                            value={rowInput.quantity}
-                            onWheel={(e) => (e.target as HTMLElement).blur()}
-                            onChange={(e) =>
-                              handleRowInputChange(product.id, "quantity", e.target.value, product.unit)
-                            }
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter") {
-                                e.preventDefault();
-                                handleSaveRowStock(product);
-                              }
-                            }}
-                            className="w-16 px-2 py-1 text-xs border border-slate-200 rounded-md bg-white font-mono text-slate-800 focus:outline-none focus:ring-1 focus:ring-[#348bdd] text-right shadow-2xs"
-                          />
+                                {dayLog && dayLog.lastInputQty !== undefined && (
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-semibold border shrink-0 ${
+                                      dayLog.lastMode === "decrease"
+                                        ? "bg-rose-50 text-rose-600 border-rose-200"
+                                        : dayLog.lastMode === "set"
+                                        ? "bg-blue-50 text-[#348bdd] border-blue-200"
+                                        : "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                    }`}
+                                    title="Last logged entry today"
+                                  >
+                                    {dayLog.lastMode === "decrease"
+                                      ? "-"
+                                      : dayLog.lastMode === "set"
+                                      ? "="
+                                      : "+"}
+                                    {dayLog.lastInputQty} {dayLog.lastInputUnit}
+                                  </span>
+                                )}
+                              </div>
 
-                          {/* Unit Selector Dropdown (Defaults to Tray) */}
-                          <select
-                            value={rowInput.unit}
-                            onChange={(e) =>
-                              handleRowInputChange(product.id, "unit", e.target.value, "Tray")
-                            }
-                            className="px-1.5 py-1 text-xs border border-slate-200 rounded-md bg-white text-slate-700 font-medium focus:outline-none focus:ring-1 focus:ring-[#348bdd] cursor-pointer shadow-2xs"
-                          >
-                            <option value="Tray">Tray</option>
-                            <option value="KG">KG</option>
-                            <option value="piece">piece</option>
-                            <option value="litre">litre</option>
-                          </select>
+                              {isRowInlineEditing ? (
+                                /* Inline Edit Controls (Single Product Edit OR Bulk Edit All) */
+                                <div className="space-y-1.5 pt-1 border-t border-sky-200/70">
+                                  {/* Increase / Decrease / Set Mode Switcher */}
+                                  <div className="grid grid-cols-3 gap-1 text-[10px] font-mono">
+                                    <button
+                                      type="button"
+                                      onClick={() => updateRowDraft(product.id, { mode: "increase" })}
+                                      className={`py-0.5 rounded border font-semibold flex items-center justify-center gap-0.5 cursor-pointer transition-colors ${
+                                        draft.mode === "increase"
+                                          ? "bg-emerald-600 text-white border-emerald-600"
+                                          : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                                      }`}
+                                      title="Increase stock (+)"
+                                    >
+                                      <Plus size={10} />
+                                      <span>Inc</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => updateRowDraft(product.id, { mode: "decrease" })}
+                                      className={`py-0.5 rounded border font-semibold flex items-center justify-center gap-0.5 cursor-pointer transition-colors ${
+                                        draft.mode === "decrease"
+                                          ? "bg-rose-600 text-white border-rose-600"
+                                          : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                                      }`}
+                                      title="Decrease stock (-)"
+                                    >
+                                      <Minus size={10} />
+                                      <span>Dec</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => updateRowDraft(product.id, { mode: "set" })}
+                                      className={`py-0.5 rounded border font-semibold flex items-center justify-center gap-0.5 cursor-pointer transition-colors ${
+                                        draft.mode === "set"
+                                          ? "bg-[#348bdd] text-white border-[#348bdd]"
+                                          : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                                      }`}
+                                      title="Set exact stock (=)"
+                                    >
+                                      <Equal size={10} />
+                                      <span>Set</span>
+                                    </button>
+                                  </div>
 
-                          {/* Add Button */}
-                          <button
-                            type="button"
-                            disabled={!rowInput.quantity || Number(rowInput.quantity) <= 0 || savingId === product.id}
-                            onClick={() => handleSaveRowStock(product)}
-                            className="px-2.5 py-1 rounded-md text-white font-medium text-xs cursor-pointer shadow-2xs flex items-center gap-1 transition-all disabled:opacity-30 disabled:cursor-not-allowed hover:brightness-105 active:scale-[0.98] shrink-0"
-                            style={{ backgroundColor: "var(--color-brand-primary)" }}
-                            title="Add stock entry directly (or press Enter)"
-                          >
-                            {savingId === product.id ? (
-                              <Loader2 size={12} className="animate-spin" />
-                            ) : (
-                              <>
-                                <Plus size={12} />
-                                <span>Add</span>
-                              </>
-                            )}
-                          </button>
-                        </div>
-                      </td>
+                                  {/* Input + Unit Dropdown (Tray Default) + Individual Save */}
+                                  <div className="flex items-center gap-1">
+                                    <input
+                                      type="number"
+                                      step="any"
+                                      min="0"
+                                      placeholder="Qty"
+                                      value={draft.quantity}
+                                      onWheel={(e) => e.currentTarget.blur()}
+                                      onChange={(e) =>
+                                        updateRowDraft(product.id, { quantity: e.target.value })
+                                      }
+                                      onKeyDown={(e) => {
+                                        if (e.key === "Enter") {
+                                          e.preventDefault();
+                                          handleSaveInlineRow(product);
+                                        }
+                                      }}
+                                      className="w-16 px-1.5 py-1 text-xs font-mono font-semibold border border-slate-300 rounded bg-white text-slate-900 focus:outline-none focus:ring-1 focus:ring-[#348bdd] text-center"
+                                    />
 
-                      {/* 3. Calculated Inflow in KG (Live computation) */}
-                      <td className="py-2.5 px-3 text-center bg-blue-50/10">
-                        {enteredKg > 0 ? (
-                          <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 border border-blue-200 text-[#348bdd] font-mono font-medium text-xs shadow-2xs">
-                            <span>=</span>
-                            <span>{enteredKg.toFixed(2)} KG</span>
-                          </div>
-                        ) : (
-                          <span className="text-slate-300 font-mono text-xs">—</span>
-                        )}
-                      </td>
+                                    <select
+                                      value={draft.unit}
+                                      onChange={(e) =>
+                                        updateRowDraft(product.id, { unit: e.target.value as InputUnit })
+                                      }
+                                      className="flex-1 min-w-[58px] px-1 py-1 text-[11px] border border-slate-300 rounded bg-white text-slate-800 font-medium focus:outline-none focus:ring-1 focus:ring-[#348bdd] cursor-pointer"
+                                    >
+                                      <option value="Tray">Tray</option>
+                                      <option value="KG">KG</option>
+                                      <option value="piece">piece</option>
+                                      <option value="litre">litre</option>
+                                    </select>
 
-                      {/* 4. Current Available Stock in Store */}
-                      <td className="py-2.5 px-3 text-right">
-                        <div className="font-mono font-medium text-slate-900 text-xs">
-                          {currentQty} <span className="text-[11px] font-normal text-slate-500">{product.unit}</span>
-                        </div>
-                        <div className="font-mono font-medium text-[11px] text-[#348bdd] mt-0.5">
-                          ~{calculatedKg.toFixed(2)} KG
-                        </div>
-                      </td>
+                                    <button
+                                      type="button"
+                                      disabled={
+                                        savingProductId === product.id ||
+                                        draft.quantity === "" ||
+                                        Number(draft.quantity) < 0 ||
+                                        (draft.mode !== "set" && Number(draft.quantity) <= 0)
+                                      }
+                                      onClick={() => handleSaveInlineRow(product)}
+                                      className="p-1.5 rounded bg-[#348bdd] hover:bg-[#2b7bc4] text-white cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                                      title="Save this item"
+                                    >
+                                      {savingProductId === product.id ? (
+                                        <Loader2 size={12} className="animate-spin" />
+                                      ) : (
+                                        <Check size={12} className="stroke-[2.5]" />
+                                      )}
+                                    </button>
 
-                      {/* 5. Category */}
-                      <td className="py-2.5 px-3 text-slate-600 font-mono text-[11px]">
-                        <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200">
-                          {product.categoryName}
-                        </span>
-                      </td>
+                                    {!isBulkEditToday && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setInlineEditProductId(null)}
+                                        className="p-1.5 rounded border border-slate-200 bg-white hover:bg-slate-100 text-slate-500 cursor-pointer shrink-0"
+                                        title="Cancel edit"
+                                      >
+                                        <X size={11} />
+                                      </button>
+                                    )}
+                                  </div>
 
-                      {/* 6. Conversion Ratio */}
-                      <td className="py-2.5 px-3 text-center font-mono text-slate-500 text-[11px]">
-                        {product.unit.toLowerCase() === "piece" && product.piecesPerKg ? (
-                          <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">
-                            {product.piecesPerKg} pcs = 1 KG
-                          </span>
-                        ) : product.unit.toLowerCase() === "tray" ? (
-                          <span className="px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200">
-                            1 tray = {product.kgPerTray || 2.5} KG
-                          </span>
-                        ) : product.unit.toLowerCase() === "kg" || product.unit.toLowerCase() === "litre" ? (
-                          <span className="text-slate-400">1:1 Direct Unit</span>
-                        ) : (
-                          <span className="text-slate-400">—</span>
-                        )}
-                      </td>
+                                  {draftKgPreview > 0 && (
+                                    <div className="text-[9px] font-mono text-[#348bdd] text-right">
+                                      = {draftKgPreview} KG
+                                    </div>
+                                  )}
+                                </div>
+                              ) : (
+                                /* Default Today Cell Buttons: '+' (Add Modal) & 'Edit' (Inline Edit) */
+                                <div className="flex items-center gap-1.5 pt-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenPlusModal(product, "increase")}
+                                    className="flex-1 py-1 px-2 rounded-lg bg-[#348bdd] hover:bg-[#2b7bc4] text-white text-[11px] font-medium flex items-center justify-center gap-1 cursor-pointer shadow-2xs transition-colors"
+                                    title="Add / Adjust stock with Tray default"
+                                  >
+                                    <Plus size={12} className="stroke-[2.5]" />
+                                    <span>Add</span>
+                                  </button>
 
-                      {/* 7. Stock Status Badge */}
-                      <td className="py-2.5 px-3 text-center">
-                        {isOutOfStock ? (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-rose-50 text-rose-700 border border-rose-200">
-                            Out of Stock
-                          </span>
-                        ) : isLowStock ? (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-amber-50 text-amber-700 border border-amber-200">
-                            Low Stock
-                          </span>
-                        ) : (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
-                            In Stock
-                          </span>
-                        )}
-                      </td>
-
-                      {/* 8. Options (Pencil / Spoilage Modal) */}
-                      <td className="py-2.5 px-3 text-center">
-                        <button
-                          onClick={() => handleOpenAdjustment(product, "set")}
-                          className="p-1 rounded border border-slate-200 hover:bg-slate-100 text-slate-500 transition-colors cursor-pointer shadow-2xs"
-                          title="Record detailed adjustment or spoilage"
-                        >
-                          <Pencil size={12} />
-                        </button>
-                      </td>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setInlineEditProductId(product.id);
+                                      updateRowDraft(product.id, {
+                                        mode: "increase",
+                                        unit: "Tray",
+                                        quantity: "",
+                                      });
+                                    }}
+                                    className="py-1 px-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-[11px] font-medium flex items-center justify-center gap-1 cursor-pointer shadow-2xs transition-colors"
+                                    title="Edit inline (+, -, or set)"
+                                  >
+                                    <Pencil size={11} />
+                                    <span>Edit</span>
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          </td>
+                        );
+                      })}
                     </tr>
                   );
                 })}
               </tbody>
             </table>
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
-      {/* 4. Stock Adjustment / Inward Modal */}
-      {adjustingProduct && (
+      {/* 4. Quick "+" Add / Adjust Modal (Default Unit: Tray) */}
+      {plusModalProduct && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-2xs p-4">
           <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
-            {/* Modal Header */}
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50/70">
+            {/* Header */}
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50/70">
               <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-blue-50 border border-blue-200 text-[#348bdd] flex items-center justify-center shadow-2xs">
-                  <ArrowDownToLine size={18} />
+                <div className="w-9 h-9 rounded-xl bg-blue-50 border border-blue-200 text-[#348bdd] flex items-center justify-center">
+                  <Boxes size={18} />
                 </div>
                 <div>
-                  <h2 className="text-sm font-semibold text-slate-900 tracking-tight">
-                    Stock Entry / Adjustment
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    {plusModalProduct.name}
                   </h2>
                   <p className="text-[11px] text-slate-500 font-mono">
-                    {currentStore?.name} • {adjustingProduct.name}
+                    {currentStore?.name} • Date: {todayStr}
                   </p>
                 </div>
               </div>
               <button
-                onClick={() => setAdjustingProduct(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+                type="button"
+                onClick={() => setPlusModalProduct(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
               >
                 <X size={16} />
               </button>
             </div>
 
-            {/* Modal Form */}
-            <form onSubmit={handleSubmitAdjustment} className="p-5 space-y-4 text-xs">
-              {/* Product Info Banner */}
+            <form onSubmit={handleSubmitPlusModal} className="p-5 space-y-4 text-xs">
+              {/* Current Available Stock Banner */}
               <div className="p-3 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between">
                 <div>
-                  <div className="font-semibold text-slate-900 text-xs">
-                    {adjustingProduct.name}
+                  <div className="text-[10px] font-mono uppercase text-slate-400">
+                    Current Available Stock
                   </div>
-                  <div className="text-[11px] font-mono text-slate-500">
-                    Unit: {adjustingProduct.unit}
-                    {adjustingProduct.piecesPerKg ? ` (${adjustingProduct.piecesPerKg} pcs/kg)` : ""}
-                    {adjustingProduct.kgPerTray ? ` (${adjustingProduct.kgPerTray} kg/tray)` : ""}
+                  <div className="font-semibold text-slate-900 text-sm font-mono mt-0.5">
+                    {inventoryMap.get(`${selectedStoreId}_${plusModalProduct.id}`)?.quantity || 0}{" "}
+                    {plusModalProduct.unit}
                   </div>
                 </div>
-                <div className="text-right">
-                  <div className="text-[10px] text-slate-400 font-mono uppercase">Current Stock</div>
-                  <div className="font-bold text-slate-900 font-mono text-sm">
-                    {inventoryMap.get(`${selectedStoreId}_${adjustingProduct.id}`)?.quantity || 0} {adjustingProduct.unit}
+                <div className="text-right font-mono">
+                  <div className="text-xs font-bold text-[#348bdd]">
+                    ~
+                    {calculateKg(
+                      plusModalProduct,
+                      inventoryMap.get(`${selectedStoreId}_${plusModalProduct.id}`)?.quantity || 0
+                    )}{" "}
+                    KG
+                  </div>
+                  <div className="text-[10px] text-slate-400">
+                    1 Tray = {plusModalProduct.kgPerTray || 2.5} KG
                   </div>
                 </div>
               </div>
 
-              {/* 1. Date Selector */}
+              {/* Action Type: Increase / Decrease / Set */}
               <div>
-                <label className="block text-[11px] font-mono font-medium text-slate-700 uppercase tracking-wide mb-1">
-                  Adjustment Date
+                <label className="block text-[11px] font-mono font-medium text-slate-600 uppercase mb-1.5">
+                  Action
                 </label>
-                <CustomDatePicker
-                  value={adjustDate}
-                  onChange={(d) => setAdjustDate(d)}
-                  placeholder="Select Date"
-                />
-              </div>
-
-              {/* 2. Increase / Decrease Type Selector ("can increase and decrease feature both") */}
-              <div>
-                <label className="block text-[11px] font-mono font-medium text-slate-700 uppercase tracking-wide mb-1.5">
-                  Adjustment Action
-                </label>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-3 gap-2">
                   <button
                     type="button"
-                    onClick={() => {
-                      setAdjustType("inward");
-                      setAdjustNote("Kitchen Sweet Inward Transfer");
-                    }}
-                    className={`py-2 px-3 rounded-xl font-bold text-xs border flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                      adjustType === "inward"
-                        ? "bg-emerald-50 border-emerald-400 text-emerald-800 shadow-2xs ring-1 ring-emerald-300"
+                    onClick={() => setPlusMode("increase")}
+                    className={`py-2 px-2 rounded-xl border font-semibold flex items-center justify-center gap-1 cursor-pointer transition-all ${
+                      plusMode === "increase"
+                        ? "bg-emerald-50 border-emerald-400 text-emerald-800 ring-1 ring-emerald-300"
                         : "bg-white border-slate-200 text-slate-600 hover:bg-slate-50"
                     }`}
                   >
-                    <Plus size={15} className="text-emerald-600 stroke-[2.5]" />
-                    <span>Increase Stock (+)</span>
+                    <Plus size={14} />
+                    <span>Increase</span>
                   </button>
-
                   <button
                     type="button"
-                    onClick={() => {
-                      setAdjustType("spoilage");
-                      setAdjustNote("Spoilage / Expired / Damaged Sweet Discard");
-                    }}
-                    className={`py-2 px-3 rounded-xl font-bold text-xs border flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                      adjustType === "spoilage"
-                        ? "bg-rose-50 border-rose-400 text-rose-800 shadow-2xs ring-1 ring-rose-300"
+                    onClick={() => setPlusMode("decrease")}
+                    className={`py-2 px-2 rounded-xl border font-semibold flex items-center justify-center gap-1 cursor-pointer transition-all ${
+                      plusMode === "decrease"
+                        ? "bg-rose-50 border-rose-400 text-rose-800 ring-1 ring-rose-300"
                         : "bg-white border-slate-200 text-slate-600 hover:bg-slate-50"
                     }`}
                   >
-                    <Minus size={15} className="text-rose-600 stroke-[2.5]" />
-                    <span>Decrease Stock (-)</span>
+                    <Minus size={14} />
+                    <span>Decrease</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPlusMode("set")}
+                    className={`py-2 px-2 rounded-xl border font-semibold flex items-center justify-center gap-1 cursor-pointer transition-all ${
+                      plusMode === "set"
+                        ? "bg-blue-50 border-[#348bdd] text-[#1d5f9f] ring-1 ring-blue-300"
+                        : "bg-white border-slate-200 text-slate-600 hover:bg-slate-50"
+                    }`}
+                  >
+                    <Equal size={14} />
+                    <span>Set Exact</span>
                   </button>
                 </div>
               </div>
 
-              {/* 3. Minus - Input - Plus Quantity Controls ("then plus input then plus then save") */}
-              <div>
-                <label className="block text-[11px] font-mono font-medium text-slate-700 uppercase tracking-wide mb-1">
-                  Quantity ({adjustingProduct.unit}) *
-                </label>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setAdjustQuantity((prev) => Math.max(0, (Number(prev) || 0) - 1))
-                    }
-                    className="w-10 h-10 rounded-xl bg-slate-100 hover:bg-slate-200 active:scale-95 text-slate-700 flex items-center justify-center transition-all cursor-pointer font-bold shrink-0"
+              {/* Unit Selection (Tray Default) & Quantity Input */}
+              <div className="grid grid-cols-3 gap-2.5">
+                <div className="col-span-1">
+                  <label className="block text-[11px] font-mono font-medium text-slate-600 uppercase mb-1">
+                    Unit
+                  </label>
+                  <select
+                    value={plusUnit}
+                    onChange={(e) => setPlusUnit(e.target.value as InputUnit)}
+                    className="w-full px-2.5 py-2 rounded-xl border border-slate-200 bg-white text-slate-900 font-semibold focus:outline-none focus:ring-1 focus:ring-[#348bdd] cursor-pointer"
                   >
-                    <Minus size={16} />
-                  </button>
-
-                  <input
-                    type="number"
-                    step="any"
-                    min="0"
-                    placeholder={`Enter ${adjustingProduct.unit} count`}
-                    value={adjustQuantity}
-                    onChange={(e) => setAdjustQuantity(e.target.value)}
-                    required
-                    autoFocus
-                    className="flex-1 px-3 py-2 border border-slate-200 rounded-xl text-slate-900 font-mono text-base font-bold text-center focus:outline-none focus:ring-1 focus:ring-[#348bdd]"
-                  />
-
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setAdjustQuantity((prev) => (Number(prev) || 0) + 1)
-                    }
-                    className="w-10 h-10 rounded-xl bg-slate-100 hover:bg-slate-200 active:scale-95 text-slate-700 flex items-center justify-center transition-all cursor-pointer font-bold shrink-0"
-                  >
-                    <Plus size={16} />
-                  </button>
+                    <option value="Tray">Tray</option>
+                    <option value="KG">KG</option>
+                    <option value="piece">piece</option>
+                    <option value="litre">litre</option>
+                  </select>
                 </div>
 
-                {/* Quick Step Buttons */}
-                <div className="flex items-center gap-1.5 mt-2 justify-center">
-                  {[1, 2, 5, 10, 20].map((step) => (
+                <div className="col-span-2">
+                  <label className="block text-[11px] font-mono font-medium text-slate-600 uppercase mb-1">
+                    Quantity ({plusUnit})
+                  </label>
+                  <div className="flex items-center gap-1.5">
                     <button
-                      key={step}
                       type="button"
                       onClick={() =>
-                        setAdjustQuantity((prev) => (Number(prev) || 0) + step)
+                        setPlusQuantity((prev) => String(Math.max(0, (Number(prev) || 0) - 1)))
                       }
-                      className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-mono font-bold cursor-pointer transition-colors"
+                      className="w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center cursor-pointer shrink-0"
                     >
-                      +{step}
+                      <Minus size={14} />
                     </button>
-                  ))}
-                  <button
-                    type="button"
-                    onClick={() => setAdjustQuantity("")}
-                    className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-400 text-[10px] font-mono cursor-pointer transition-colors"
-                  >
-                    Clear
-                  </button>
-                </div>
-
-                {/* Resulting stock preview */}
-                {adjustQuantity !== "" && Number(adjustQuantity) > 0 && (
-                  <div className="mt-2.5 p-3 rounded-xl border border-dashed border-[#348bdd]/30 bg-blue-50/50 flex items-center justify-between text-xs">
-                    <span className="text-slate-600 font-medium">New Store Stock:</span>
-                    <div className="text-right">
-                      <span className="font-mono font-bold text-sm text-[#348bdd]">
-                        {adjustType === "inward"
-                          ? (inventoryMap.get(`${selectedStoreId}_${adjustingProduct.id}`)?.quantity || 0) +
-                            Number(adjustQuantity)
-                          : Math.max(
-                              0,
-                              (inventoryMap.get(`${selectedStoreId}_${adjustingProduct.id}`)?.quantity || 0) -
-                                Number(adjustQuantity)
-                            )}{" "}
-                        {adjustingProduct.unit}
-                      </span>
-                      <span className="text-[10px] text-slate-500 font-mono ml-1.5">
-                        (~
-                        {calculateKg(
-                          adjustingProduct,
-                          adjustType === "inward"
-                            ? (inventoryMap.get(`${selectedStoreId}_${adjustingProduct.id}`)?.quantity || 0) +
-                                Number(adjustQuantity)
-                            : Math.max(
-                                0,
-                                (inventoryMap.get(`${selectedStoreId}_${adjustingProduct.id}`)?.quantity || 0) -
-                                  Number(adjustQuantity)
-                              )
-                        )}{" "}
-                        KG)
-                      </span>
-                    </div>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      autoFocus
+                      required
+                      placeholder={`Enter ${plusUnit}...`}
+                      value={plusQuantity}
+                      onChange={(e) => setPlusQuantity(e.target.value)}
+                      onWheel={(e) => e.currentTarget.blur()}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl font-mono text-sm font-bold text-center text-slate-900 focus:outline-none focus:ring-1 focus:ring-[#348bdd]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPlusQuantity((prev) => String((Number(prev) || 0) + 1))
+                      }
+                      className="w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center cursor-pointer shrink-0"
+                    >
+                      <Plus size={14} />
+                    </button>
                   </div>
-                )}
+                </div>
               </div>
 
-              {/* Entry Reason / Note */}
-              <div>
-                <label className="block text-[11px] font-mono font-medium text-slate-700 uppercase tracking-wide mb-1">
-                  Batch / Transfer Note (Optional)
-                </label>
-                <input
-                  type="text"
-                  placeholder="e.g. Counter morning stock refill, wastage, audit"
-                  value={adjustNote}
-                  onChange={(e) => setAdjustNote(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-800 text-xs focus:outline-none focus:ring-1 focus:ring-[#348bdd]"
-                />
+              {/* Quick Presets */}
+              <div className="flex items-center gap-1.5 justify-center">
+                {(plusMode === "set" ? [0, 1, 2, 3, 5, 10] : [1, 2, 3, 5, 10]).map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setPlusQuantity(String(preset))}
+                    className={`px-2.5 py-1 rounded-lg border text-[11px] font-mono font-medium cursor-pointer transition-colors ${
+                      plusQuantity !== "" && Number(plusQuantity) === preset
+                        ? "bg-[#348bdd] text-white border-[#348bdd]"
+                        : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
+                    }`}
+                  >
+                    {preset} {plusUnit}
+                  </button>
+                ))}
               </div>
 
-              {/* Modal Footer */}
+              {/* Resulting Stock Preview */}
+              {plusQuantity !== "" &&
+                Number(plusQuantity) >= 0 &&
+                (plusMode === "set" || Number(plusQuantity) > 0) && (() => {
+                  const cur =
+                    inventoryMap.get(`${selectedStoreId}_${plusModalProduct.id}`)?.quantity || 0;
+                  const res = computeResultingStock(
+                    plusModalProduct,
+                    cur,
+                    plusMode,
+                    Number(plusQuantity),
+                    plusUnit
+                  );
+                  const inKg = convertInputToKg(plusModalProduct, Number(plusQuantity), plusUnit);
+                  const nextTrays = getTrayCount(plusModalProduct, res.nextNativeQty, res.nextKg);
+                  return (
+                    <div className="p-3 rounded-xl border border-dashed border-[#348bdd]/40 bg-blue-50/50 space-y-1 text-xs font-mono">
+                      <div className="flex justify-between text-slate-600">
+                        <span>Entry Weight:</span>
+                        <span className="font-semibold text-slate-800">{inKg} KG</span>
+                      </div>
+                      <div className="flex justify-between text-[#1d5f9f] font-bold pt-1 border-t border-blue-200/60 items-baseline">
+                        <span>Updated Store Stock:</span>
+                        <span className="text-right">
+                          <span className="text-sm font-extrabold">
+                            {nextTrays} {nextTrays === 1 ? "Tray" : "Trays"}
+                          </span>{" "}
+                          <span className="text-[11px] font-normal text-slate-600">
+                            ({res.nextKg} KG)
+                          </span>
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+              {/* Footer */}
               <div className="pt-2 flex items-center justify-end gap-2 border-t border-slate-100">
                 <button
                   type="button"
-                  onClick={() => setAdjustingProduct(null)}
-                  className="px-3.5 py-2 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 text-xs font-semibold cursor-pointer"
+                  onClick={() => setPlusModalProduct(null)}
+                  className="px-3.5 py-2 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 text-xs font-medium cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  disabled={isSubmitting || adjustQuantity === "" || Number(adjustQuantity) <= 0}
-                  className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#348bdd] hover:bg-[#2b7bc4] text-white text-xs font-semibold cursor-pointer shadow-xs disabled:opacity-50 transition-all"
+                  disabled={
+                    isSubmittingModal ||
+                    plusQuantity === "" ||
+                    Number(plusQuantity) < 0 ||
+                    (plusMode !== "set" && Number(plusQuantity) <= 0)
+                  }
+                  className="px-4 py-2 rounded-xl bg-[#348bdd] hover:bg-[#2b7bc4] text-white text-xs font-semibold flex items-center gap-1.5 shadow-xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  {isSubmitting ? (
+                  {isSubmittingModal ? (
                     <>
                       <Loader2 size={13} className="animate-spin" />
                       <span>Saving...</span>
                     </>
                   ) : (
                     <>
-                      <Check size={14} className="stroke-[2.5]" />
-                      <span>Save Stock Entry</span>
+                      <Check size={14} />
+                      <span>
+                        {plusMode === "increase"
+                          ? `Add ${plusQuantity || 0} ${plusUnit}`
+                          : plusMode === "decrease"
+                          ? `Deduct ${plusQuantity || 0} ${plusUnit}`
+                          : `Set Stock`}
+                      </span>
                     </>
                   )}
                 </button>
