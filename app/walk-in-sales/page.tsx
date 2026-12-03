@@ -8,12 +8,16 @@ import {
   orderBy,
   onSnapshot,
   updateDoc,
+  deleteDoc,
   serverTimestamp,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { usePrinter } from "@/context/PrinterContext";
+import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/components/ToastProvider";
 import CustomDatePicker from "@/components/CustomDatePicker";
+import ConfirmationModal from "@/components/ConfirmationModal";
+import { AdditionalAttachment, UtilityItem } from "@/types/utility";
 import * as XLSX from "xlsx";
 import {
   ShoppingBag,
@@ -42,6 +46,11 @@ import {
   AlertCircle,
   CheckCircle2,
   Coins,
+  Edit2,
+  Trash2,
+  Plus,
+  Minus,
+  Sparkles,
 } from "lucide-react";
 
 interface SaleItem {
@@ -65,6 +74,9 @@ interface WalkInSaleRecord {
   customerPhone?: string;
   customerAddress?: string;
   items: SaleItem[];
+  additionalAttachments?: AdditionalAttachment[];
+  attachmentsTotal?: number;
+  itemsSubtotal?: number;
   subtotal: number;
   discount: number;
   taxableSubtotal: number;
@@ -102,6 +114,8 @@ const PAGE_SIZE = 24;
 export default function WalkInSalesPage() {
   const { printReceipt, maskPhoneNumber } = usePrinter();
   const { showToast } = useToast();
+  const { currentUser } = useAuth();
+  const isSuperAdmin = currentUser?.role === "admin";
 
   // Data states
   const [sales, setSales] = useState<WalkInSaleRecord[]>([]);
@@ -140,6 +154,43 @@ export default function WalkInSalesPage() {
 
   // View modal
   const [viewingSale, setViewingSale] = useState<WalkInSaleRecord | null>(null);
+
+  // Utilities catalog for Super Admin attachment editing
+  const [availableUtilities, setAvailableUtilities] = useState<UtilityItem[]>([]);
+
+  // Super Admin: Edit & Delete Bill State
+  const [editingSale, setEditingSale] = useState<WalkInSaleRecord | null>(null);
+  const [isSavingEdit, setIsSavingEdit] = useState<boolean>(false);
+  const [editCustomerName, setEditCustomerName] = useState<string>("");
+  const [editCustomerPhone, setEditCustomerPhone] = useState<string>("");
+  const [editItems, setEditItems] = useState<SaleItem[]>([]);
+  const [editAttachments, setEditAttachments] = useState<AdditionalAttachment[]>([]);
+  const [editDiscount, setEditDiscount] = useState<string>("0");
+  const [editPaymentMethod, setEditPaymentMethod] = useState<string>("Cash");
+  const [editReceivedAmount, setEditReceivedAmount] = useState<string>("0");
+  const [editSplitCash, setEditSplitCash] = useState<string>("0");
+  const [editSplitUpi, setEditSplitUpi] = useState<string>("0");
+  const [editSplitCard, setEditSplitCard] = useState<string>("0");
+
+  // Edit Bill -> Attachment sub-form state
+  const [showEditAttForm, setShowEditAttForm] = useState<boolean>(false);
+  const [editingBillAttId, setEditingBillAttId] = useState<string | null>(null);
+  const [attFormType, setAttFormType] = useState<"box" | "sticker">("box");
+  const [attFormUtilityId, setAttFormUtilityId] = useState<string>("");
+  const [attFormName, setAttFormName] = useState<string>("");
+  const [attFormQty, setAttFormQty] = useState<string>("1");
+  const [attFormRate, setAttFormRate] = useState<string>("0");
+
+  // Edit Bill -> Add Item sub-form state
+  const [showEditAddItemForm, setShowEditAddItemForm] = useState<boolean>(false);
+  const [newItemName, setNewItemName] = useState<string>("");
+  const [newItemUnit, setNewItemUnit] = useState<string>("KG");
+  const [newItemQty, setNewItemQty] = useState<string>("1");
+  const [newItemRate, setNewItemRate] = useState<string>("0");
+
+  // Super Admin: Delete Bill State
+  const [deletingSale, setDeletingSale] = useState<WalkInSaleRecord | null>(null);
+  const [isDeletingSale, setIsDeletingSale] = useState<boolean>(false);
 
   // Collect Due Payment State
   const [collectAmount, setCollectAmount] = useState<string>("");
@@ -286,13 +337,323 @@ export default function WalkInSalesPage() {
       () => {}
     );
 
+    const unsubUtilities = onSnapshot(
+      collection(db, "utilities_items"),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as any) } as UtilityItem))
+          .filter((u) => u.isActive !== false);
+        setAvailableUtilities(list);
+      },
+      () => {}
+    );
+
     return () => {
       unsubSales();
       unsubStores();
       unsubProfile();
       unsubGst();
+      unsubUtilities();
     };
   }, []);
+
+  // Recalculate totals for the bill currently being edited by Super Admin
+  const editFinancials = useMemo(() => {
+    const itemsSubtotal = Number(
+      editItems.reduce((sum, i) => sum + (Number(i.totalAmount) || 0), 0).toFixed(2)
+    );
+    const attachmentsTotal = Number(
+      editAttachments.reduce((sum, a) => sum + (Number(a.totalAmount) || 0), 0).toFixed(2)
+    );
+    const subtotal = Number((itemsSubtotal + attachmentsTotal).toFixed(2));
+    const discountNum = Math.max(0, Number(editDiscount) || 0);
+
+    const anySale = (editingSale || {}) as any;
+    const isGstEnabled =
+      anySale.isGstEnabled !== undefined
+        ? !!anySale.isGstEnabled
+        : Number(editingSale?.cgst) > 0 || Number(editingSale?.sgst) > 0 || gstConfig.enabled;
+    const gstPct = isGstEnabled ? Number(anySale.gstPercentage) || gstConfig.percentage || 5 : 0;
+    const gstType = anySale.gstType || gstConfig.pricingType || "inclusive";
+
+    const afterDiscount = Math.max(0, Number((subtotal - discountNum).toFixed(2)));
+    let taxableSubtotal = afterDiscount;
+    let cgst = 0;
+    let sgst = 0;
+    let totalGst = 0;
+    let rawTotal = afterDiscount;
+
+    if (isGstEnabled && gstPct > 0) {
+      if (gstType === "exclusive") {
+        taxableSubtotal = afterDiscount;
+        totalGst = Number((taxableSubtotal * (gstPct / 100)).toFixed(2));
+        cgst = Number((totalGst / 2).toFixed(2));
+        sgst = Number((totalGst - cgst).toFixed(2));
+        rawTotal = Number((taxableSubtotal + totalGst).toFixed(2));
+      } else {
+        taxableSubtotal = Number((afterDiscount / (1 + gstPct / 100)).toFixed(2));
+        totalGst = Number((afterDiscount - taxableSubtotal).toFixed(2));
+        cgst = Number((totalGst / 2).toFixed(2));
+        sgst = Number((totalGst - cgst).toFixed(2));
+        rawTotal = afterDiscount;
+      }
+    }
+
+    const grandTotal = Math.round(rawTotal);
+    const roundOff = Number((grandTotal - rawTotal).toFixed(2));
+
+    return {
+      itemsSubtotal,
+      attachmentsTotal,
+      subtotal,
+      discount: discountNum,
+      taxableSubtotal,
+      cgst,
+      sgst,
+      totalGst,
+      gstPct,
+      gstType,
+      isGstEnabled,
+      roundOff,
+      grandTotal,
+    };
+  }, [editItems, editAttachments, editDiscount, editingSale, gstConfig]);
+
+  const handleOpenEditSale = (sale: WalkInSaleRecord) => {
+    if (!isSuperAdmin) {
+      showToast("Only Super Admin can edit settled bills.", "error");
+      return;
+    }
+    setEditingSale(sale);
+    setEditCustomerName(sale.customerName || "Walk-In Customer");
+    setEditCustomerPhone(sale.customerPhone || "");
+    setEditItems(
+      (sale.items || []).map((it, idx) => ({
+        ...it,
+        id: it.id || `item_${idx}_${Date.now()}`,
+        quantity: Number(it.quantity) || 0,
+        rate: Number(it.rate) || 0,
+        totalAmount: Number(it.totalAmount) || 0,
+      }))
+    );
+    setEditAttachments(
+      (sale.additionalAttachments || []).map((att, idx) => ({
+        ...att,
+        id: att.id || `att_${idx}_${Date.now()}`,
+        quantity: Number(att.quantity) || 0,
+        rate: Number(att.rate) || 0,
+        totalAmount: Number(att.totalAmount) || 0,
+      }))
+    );
+    setEditDiscount(String(Number(sale.discount) || 0));
+    setEditPaymentMethod(sale.paymentMethod || "Cash");
+    setEditReceivedAmount(
+      String(sale.receivedAmount !== undefined ? sale.receivedAmount : sale.grandTotal || 0)
+    );
+    setEditSplitCash(String(sale.splitDetails?.cash || 0));
+    setEditSplitUpi(String(sale.splitDetails?.upi || 0));
+    setEditSplitCard(String(sale.splitDetails?.card || 0));
+    setShowEditAttForm(false);
+    setEditingBillAttId(null);
+    setShowEditAddItemForm(false);
+  };
+
+  const resetAttForm = (type: "box" | "sticker" = "box") => {
+    setEditingBillAttId(null);
+    setAttFormType(type);
+    setAttFormUtilityId("");
+    setAttFormName("");
+    setAttFormQty("1");
+    setAttFormRate("0");
+  };
+
+  const handleSaveAttachmentInEdit = () => {
+    const qty = Number(attFormQty);
+    const rate = Number(attFormRate);
+    if (!attFormName.trim()) {
+      showToast("Please enter an attachment name or select a utility item.", "error");
+      return;
+    }
+    if (isNaN(qty) || qty <= 0) {
+      showToast("Please enter a valid attachment quantity.", "error");
+      return;
+    }
+    if (isNaN(rate) || rate < 0) {
+      showToast("Please enter a valid attachment rate.", "error");
+      return;
+    }
+    const totalAmount = Number((qty * rate).toFixed(2));
+    if (editingBillAttId) {
+      setEditAttachments((prev) =>
+        prev.map((a) =>
+          a.id === editingBillAttId
+            ? {
+                ...a,
+                utilityId: attFormUtilityId || a.utilityId,
+                type: attFormType,
+                name: attFormName.trim(),
+                quantity: qty,
+                rate,
+                totalAmount,
+              }
+            : a
+        )
+      );
+    } else {
+      setEditAttachments((prev) => [
+        ...prev,
+        {
+          id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          utilityId: attFormUtilityId || undefined,
+          type: attFormType,
+          name: attFormName.trim(),
+          quantity: qty,
+          rate,
+          totalAmount,
+        },
+      ]);
+    }
+    resetAttForm();
+    setShowEditAttForm(false);
+  };
+
+  const handleAddCustomItemInEdit = () => {
+    const qty = Number(newItemQty);
+    const rate = Number(newItemRate);
+    if (!newItemName.trim()) {
+      showToast("Please enter an item name.", "error");
+      return;
+    }
+    if (isNaN(qty) || qty <= 0) {
+      showToast("Please enter a valid quantity.", "error");
+      return;
+    }
+    if (isNaN(rate) || rate < 0) {
+      showToast("Please enter a valid rate.", "error");
+      return;
+    }
+    setEditItems((prev) => [
+      ...prev,
+      {
+        id: `custom_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        name: newItemName.trim(),
+        unit: newItemUnit,
+        quantity: qty,
+        rate,
+        totalAmount: Number((qty * rate).toFixed(2)),
+      },
+    ]);
+    setNewItemName("");
+    setNewItemUnit("KG");
+    setNewItemQty("1");
+    setNewItemRate("0");
+    setShowEditAddItemForm(false);
+  };
+
+  const handleSaveEditedBill = async () => {
+    if (!isSuperAdmin || !editingSale) return;
+    if (editItems.length === 0 && editAttachments.length === 0) {
+      showToast("A bill must have at least one item or attachment.", "error");
+      return;
+    }
+
+    const { grandTotal, itemsSubtotal, attachmentsTotal, subtotal, discount, taxableSubtotal, cgst, sgst, roundOff } =
+      editFinancials;
+
+    let finalReceived = grandTotal;
+    let finalBalance = 0;
+    let finalStatus: "Done" | "Partial" | "Unpaid" = "Done";
+
+    if (editPaymentMethod === "Credit") {
+      const rec = Math.max(0, Number(editReceivedAmount) || 0);
+      finalReceived = Math.min(grandTotal, Number(rec.toFixed(2)));
+      finalBalance = Math.max(0, Number((grandTotal - finalReceived).toFixed(2)));
+      finalStatus = finalBalance <= 0 ? "Done" : finalReceived > 0 ? "Partial" : "Unpaid";
+    }
+
+    const splitDetailsPayload =
+      editPaymentMethod === "Split"
+        ? {
+            cash: Number(editSplitCash) || 0,
+            upi: Number(editSplitUpi) || 0,
+            card: Number(editSplitCard) || 0,
+          }
+        : undefined;
+
+    setIsSavingEdit(true);
+    try {
+      const updatePayload: any = {
+        customerName: editCustomerName.trim() || "Walk-In Customer",
+        customerPhone: editCustomerPhone.trim(),
+        items: editItems,
+        additionalAttachments: editAttachments,
+        itemsSubtotal,
+        attachmentsTotal,
+        subtotal,
+        discount,
+        taxableSubtotal,
+        cgst,
+        sgst,
+        roundOff,
+        grandTotal,
+        paymentMethod: editPaymentMethod,
+        receivedAmount: finalReceived,
+        balanceAmount: finalBalance,
+        paymentStatus: finalStatus,
+        updatedAt: serverTimestamp(),
+      };
+      if (splitDetailsPayload) {
+        updatePayload.splitDetails = splitDetailsPayload;
+      }
+
+      await updateDoc(doc(db, "walk_in_sales", editingSale.id), updatePayload);
+
+      if (viewingSale && viewingSale.id === editingSale.id) {
+        setViewingSale({
+          ...viewingSale,
+          ...updatePayload,
+        });
+      }
+
+      showToast(
+        `Bill ${editingSale.billNumber || editingSale.orderNumber} updated successfully.`,
+        "success"
+      );
+      setEditingSale(null);
+    } catch (err: any) {
+      console.error("Failed to update bill:", err);
+      showToast("Failed to update bill: " + (err?.message || "Unknown error"), "error");
+    } finally {
+      setIsSavingEdit(false);
+    }
+  };
+
+  const handleConfirmDeleteSale = async () => {
+    if (!isSuperAdmin || !deletingSale) {
+      showToast("Only Super Admin can delete bills.", "error");
+      return;
+    }
+    setIsDeletingSale(true);
+    try {
+      await deleteDoc(doc(db, "walk_in_sales", deletingSale.id));
+      if (viewingSale?.id === deletingSale.id) {
+        setViewingSale(null);
+      }
+      if (editingSale?.id === deletingSale.id) {
+        setEditingSale(null);
+      }
+      showToast(
+        `Deleted bill ${deletingSale.billNumber || deletingSale.orderNumber}.`,
+        "success"
+      );
+      setDeletingSale(null);
+    } catch (err: any) {
+      console.error("Delete bill error:", err);
+      showToast("Failed to delete bill: " + (err?.message || "Unknown error"), "error");
+    } finally {
+      setIsDeletingSale(false);
+    }
+  };
 
   // Helper for Date Filtering
   const isDateInRange = useCallback(
@@ -503,6 +864,19 @@ export default function WalkInSalesPage() {
       .filter(Boolean)
       .join(", ");
 
+    const computedItemsSubtotal =
+      anySale.itemsSubtotal !== undefined
+        ? Number(anySale.itemsSubtotal)
+        : Number((sale.items || []).reduce((sum, i) => sum + (Number(i.totalAmount) || 0), 0).toFixed(2));
+    const computedAttachmentsTotal =
+      anySale.attachmentsTotal !== undefined
+        ? Number(anySale.attachmentsTotal)
+        : Number(
+            (sale.additionalAttachments || [])
+              .reduce((sum, a) => sum + (Number(a.totalAmount) || 0), 0)
+              .toFixed(2)
+          );
+
     await printReceipt({
       orderNumber: sale.billNumber || sale.orderNumber,
       dateStr: sale.deliveryDate || new Date().toISOString().split("T")[0],
@@ -526,6 +900,15 @@ export default function WalkInSalesPage() {
         rate: i.rate,
         totalAmount: i.totalAmount,
       })),
+      additionalAttachments: (sale.additionalAttachments || []).map((a) => ({
+        name: a.name,
+        type: a.type,
+        quantity: a.quantity,
+        rate: a.rate,
+        totalAmount: a.totalAmount,
+      })),
+      attachmentsTotal: computedAttachmentsTotal,
+      itemsSubtotal: computedItemsSubtotal,
       subtotal: tax.subtotal,
       discount: tax.discount,
       taxableSubtotal: tax.taxableSubtotal,
@@ -561,6 +944,20 @@ export default function WalkInSalesPage() {
         const timeStr = sale.deliveryTime || (sale.createdAt?.toDate ? sale.createdAt.toDate().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }) : "");
         const itemsOverview = sale.items?.map((i) => `${i.name} (${i.quantity} ${i.unit})`).join(", ") || "";
         const totalQty = sale.items?.reduce((sum, i) => sum + (Number(i.quantity) || 0), 0) || 0;
+        const attachmentsOverview =
+          sale.additionalAttachments?.map((a) => `${a.name} (${a.quantity} pc)`).join(", ") || "";
+        const attTotal =
+          sale.attachmentsTotal !== undefined
+            ? Number(sale.attachmentsTotal)
+            : Number(
+                (sale.additionalAttachments || [])
+                  .reduce((sum, a) => sum + (Number(a.totalAmount) || 0), 0)
+                  .toFixed(2)
+              );
+        const sweetsSub =
+          sale.itemsSubtotal !== undefined
+            ? Number(sale.itemsSubtotal)
+            : Number((sale.items || []).reduce((sum, i) => sum + (Number(i.totalAmount) || 0), 0).toFixed(2));
         const paidAmt = sale.receivedAmount !== undefined ? sale.receivedAmount : tax.grandTotal;
         const dueAmt = sale.balanceAmount !== undefined ? sale.balanceAmount : 0;
 
@@ -575,6 +972,9 @@ export default function WalkInSalesPage() {
           "Total Items Count": sale.items?.length || 0,
           "Total Quantity": totalQty,
           "Items Details": itemsOverview,
+          "Sweets Subtotal (₹)": sweetsSub,
+          "Attachments Details": attachmentsOverview,
+          "Attachments Total (₹)": attTotal,
           "Subtotal (₹)": tax.subtotal,
           "Discount (₹)": tax.discount,
           "Taxable Value (₹)": tax.taxableSubtotal,
@@ -663,6 +1063,44 @@ export default function WalkInSalesPage() {
         XLSX.utils.book_append_sheet(workbook, wsItems, "Item Wise Details");
       }
 
+      const attachmentRows: any[] = [];
+      let attIdx = 1;
+      filteredSales.forEach((sale) => {
+        const dateStr =
+          sale.deliveryDate || (sale.createdAt?.toDate ? sale.createdAt.toDate().toISOString().split("T")[0] : "");
+        sale.additionalAttachments?.forEach((att) => {
+          attachmentRows.push({
+            "S.No": attIdx++,
+            "Bill No": sale.billNumber || sale.orderNumber || "",
+            "Date": dateStr,
+            "Store Name": sale.storeName || "",
+            "Customer Name": sale.customerName || "Walk-In Customer",
+            "Type": att.type === "box" ? "Box" : "Sticker",
+            "Attachment Name": att.name || "",
+            "Quantity": Number(att.quantity) || 0,
+            "Rate (₹)": Number(att.rate) || 0,
+            "Amount (₹)": Number(att.totalAmount) || 0,
+          });
+        });
+      });
+
+      if (attachmentRows.length > 0) {
+        const wsAttachments = XLSX.utils.json_to_sheet(attachmentRows);
+        wsAttachments["!cols"] = [
+          { wch: 6 },
+          { wch: 16 },
+          { wch: 12 },
+          { wch: 20 },
+          { wch: 22 },
+          { wch: 10 },
+          { wch: 28 },
+          { wch: 12 },
+          { wch: 12 },
+          { wch: 14 },
+        ];
+        XLSX.utils.book_append_sheet(workbook, wsAttachments, "Attachment Details");
+      }
+
       const dateStamp = new Date().toISOString().split("T")[0];
       const rangeTag =
         dateFilter === "custom"
@@ -693,7 +1131,25 @@ export default function WalkInSalesPage() {
         { Field: "Customer Phone", Value: sale.customerPhone || "N/A" },
         { Field: "Payment Method", Value: sale.paymentMethod || "Cash" },
         { Field: "Payment Status", Value: sale.paymentStatus || "Done" },
-        { Field: "Items Subtotal (₹)", Value: tax.subtotal },
+        {
+          Field: "Sweets Subtotal (₹)",
+          Value:
+            sale.itemsSubtotal !== undefined
+              ? sale.itemsSubtotal
+              : Number((sale.items || []).reduce((sum, i) => sum + (Number(i.totalAmount) || 0), 0).toFixed(2)),
+        },
+        {
+          Field: "Attachments Total (₹)",
+          Value:
+            sale.attachmentsTotal !== undefined
+              ? sale.attachmentsTotal
+              : Number(
+                  (sale.additionalAttachments || [])
+                    .reduce((sum, a) => sum + (Number(a.totalAmount) || 0), 0)
+                    .toFixed(2)
+                ),
+        },
+        { Field: "Bill Subtotal (₹)", Value: tax.subtotal },
         { Field: "Discount (₹)", Value: tax.discount },
         { Field: "Taxable Value (₹)", Value: tax.taxableSubtotal },
         { Field: "CGST (₹)", Value: tax.cgst },
@@ -728,6 +1184,27 @@ export default function WalkInSalesPage() {
       const wsInfo = XLSX.utils.json_to_sheet(billHeaderData);
       wsInfo["!cols"] = [{ wch: 24 }, { wch: 36 }];
       XLSX.utils.book_append_sheet(workbook, wsInfo, "Bill Information");
+
+      if ((sale.additionalAttachments || []).length > 0) {
+        const attRows = (sale.additionalAttachments || []).map((att, idx) => ({
+          "S.No": idx + 1,
+          "Type": att.type === "box" ? "Box" : "Sticker",
+          "Attachment Name": att.name,
+          "Quantity": Number(att.quantity) || 0,
+          "Rate (₹)": Number(att.rate) || 0,
+          "Total Amount (₹)": Number(att.totalAmount) || 0,
+        }));
+        const wsAtt = XLSX.utils.json_to_sheet(attRows);
+        wsAtt["!cols"] = [
+          { wch: 6 },
+          { wch: 10 },
+          { wch: 32 },
+          { wch: 12 },
+          { wch: 14 },
+          { wch: 16 },
+        ];
+        XLSX.utils.book_append_sheet(workbook, wsAtt, "Additional Attachments");
+      }
 
       const safeBill = (sale.billNumber || sale.orderNumber || "Bill").replace(/[^a-zA-Z0-9_-]/g, "_");
       XLSX.writeFile(workbook, `Ravi_Sweets_Bill_${safeBill}.xlsx`);
@@ -1187,6 +1664,24 @@ export default function WalkInSalesPage() {
                           >
                             <Eye size={13} />
                           </button>
+                          {isSuperAdmin && (
+                            <>
+                              <button
+                                onClick={() => handleOpenEditSale(sale)}
+                                className="p-1 rounded border border-slate-200 hover:bg-amber-50 hover:border-amber-200 text-amber-600 transition-colors cursor-pointer shadow-2xs"
+                                title="Edit Bill (Super Admin)"
+                              >
+                                <Edit2 size={13} />
+                              </button>
+                              <button
+                                onClick={() => setDeletingSale(sale)}
+                                className="p-1 rounded border border-slate-200 hover:bg-rose-50 hover:border-rose-200 text-rose-600 transition-colors cursor-pointer shadow-2xs"
+                                title="Delete Bill (Super Admin)"
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -1300,10 +1795,63 @@ export default function WalkInSalesPage() {
                 </div>
               </div>
 
+              {/* Additional Attachments List */}
+              {(viewingSale.additionalAttachments || []).length > 0 && (
+                <div>
+                  <div className="text-[11px] font-mono text-slate-500 uppercase mb-1.5 flex items-center gap-1.5">
+                    <Sparkles size={12} className="text-[#348bdd]" />
+                    <span>Additional Attachments ({viewingSale.additionalAttachments?.length || 0})</span>
+                  </div>
+                  <div className="border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-100">
+                    {viewingSale.additionalAttachments?.map((att, i) => (
+                      <div key={att.id || i} className="p-2.5 flex items-center justify-between text-xs">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[9px] font-semibold uppercase shrink-0 ${
+                              att.type === "box"
+                                ? "bg-amber-100 text-amber-800"
+                                : "bg-sky-100 text-sky-800"
+                            }`}
+                          >
+                            {att.type}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="font-semibold text-slate-900 truncate">{att.name}</div>
+                            <div className="text-[10px] text-slate-400 font-mono">
+                              ₹{Number(att.rate || 0).toFixed(2)} / pc
+                            </div>
+                          </div>
+                        </div>
+                        <div className="text-right font-mono shrink-0 ml-2">
+                          <div className="text-slate-600">{att.quantity} pc</div>
+                          <div className="font-bold text-slate-900">₹{Number(att.totalAmount || 0).toFixed(2)}</div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {/* Financial Breakdown */}
               {(() => {
                 const saleTax = getSaleTaxSummary(viewingSale);
                 const bizGst = (viewingSale as any).gstNumber || gstConfig.gstNumber || "";
+                const sweetsSubtotal =
+                  viewingSale.itemsSubtotal !== undefined
+                    ? Number(viewingSale.itemsSubtotal)
+                    : Number(
+                        (viewingSale.items || [])
+                          .reduce((sum, i) => sum + (Number(i.totalAmount) || 0), 0)
+                          .toFixed(2)
+                      );
+                const attachmentsTotal =
+                  viewingSale.attachmentsTotal !== undefined
+                    ? Number(viewingSale.attachmentsTotal)
+                    : Number(
+                        (viewingSale.additionalAttachments || [])
+                          .reduce((sum, a) => sum + (Number(a.totalAmount) || 0), 0)
+                          .toFixed(2)
+                      );
                 return (
                   <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5 font-mono text-xs">
                     {bizGst && (
@@ -1312,10 +1860,27 @@ export default function WalkInSalesPage() {
                         <span className="font-semibold text-slate-700">{bizGst}</span>
                       </div>
                     )}
-                    <div className="flex justify-between text-slate-600">
-                      <span>Items Subtotal:</span>
-                      <span>₹{saleTax.subtotal.toFixed(2)}</span>
-                    </div>
+                    {attachmentsTotal > 0 ? (
+                      <>
+                        <div className="flex justify-between text-slate-600">
+                          <span>Sweets Subtotal:</span>
+                          <span>₹{sweetsSubtotal.toFixed(2)}</span>
+                        </div>
+                        <div className="flex justify-between text-slate-600">
+                          <span>Attachments Total:</span>
+                          <span>₹{attachmentsTotal.toFixed(2)}</span>
+                        </div>
+                        <div className="flex justify-between text-slate-700 font-medium">
+                          <span>Bill Subtotal:</span>
+                          <span>₹{saleTax.subtotal.toFixed(2)}</span>
+                        </div>
+                      </>
+                    ) : (
+                      <div className="flex justify-between text-slate-600">
+                        <span>Items Subtotal:</span>
+                        <span>₹{saleTax.subtotal.toFixed(2)}</span>
+                      </div>
+                    )}
                     {saleTax.discount > 0 && (
                       <div className="flex justify-between text-emerald-600">
                         <span>Discount:</span>
@@ -1516,6 +2081,29 @@ export default function WalkInSalesPage() {
                   <Download size={13} className="text-[#348bdd]" />
                   <span>Export Bill</span>
                 </button>
+
+                {isSuperAdmin && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenEditSale(viewingSale)}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-700 text-xs font-medium cursor-pointer shadow-2xs"
+                      title="Edit Bill (Super Admin)"
+                    >
+                      <Edit2 size={13} />
+                      <span>Edit</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeletingSale(viewingSale)}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-medium cursor-pointer shadow-2xs"
+                      title="Delete Bill (Super Admin)"
+                    >
+                      <Trash2 size={13} />
+                      <span>Delete</span>
+                    </button>
+                  </>
+                )}
               </div>
 
               <button
@@ -1529,6 +2117,602 @@ export default function WalkInSalesPage() {
           </div>
         </div>
       )}
+
+      {/* Super Admin: Edit Bill Modal */}
+      {isSuperAdmin && editingSale && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs"
+          onClick={() => !isSavingEdit && setEditingSale(null)}
+        >
+          <div
+            className="w-full max-w-2xl bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Modal Header */}
+            <div className="px-6 py-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between shrink-0">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-mono font-semibold uppercase">
+                    Super Admin
+                  </span>
+                  <h3 className="text-base font-bold text-slate-900">
+                    Edit Bill #{editingSale.billNumber || editingSale.orderNumber}
+                  </h3>
+                </div>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  {editingSale.storeName} • {editingSale.deliveryDate} {editingSale.deliveryTime}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !isSavingEdit && setEditingSale(null)}
+                className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:bg-white cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {/* Modal Body */}
+            <div className="p-6 space-y-5 text-xs overflow-y-auto flex-1">
+              {/* Customer Info */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                <div>
+                  <label className="block text-[10px] font-mono uppercase text-slate-500 mb-1">
+                    Customer Name
+                  </label>
+                  <input
+                    type="text"
+                    value={editCustomerName}
+                    onChange={(e) => setEditCustomerName(e.target.value)}
+                    placeholder="Walk-In Customer"
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-900 text-xs focus:outline-none focus:border-[#348bdd]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-mono uppercase text-slate-500 mb-1">
+                    Customer Phone
+                  </label>
+                  <input
+                    type="text"
+                    value={editCustomerPhone}
+                    onChange={(e) => setEditCustomerPhone(e.target.value)}
+                    placeholder="Optional phone"
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-900 text-xs font-mono focus:outline-none focus:border-[#348bdd]"
+                  />
+                </div>
+              </div>
+
+              {/* Items Section */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-mono uppercase text-slate-500">
+                    Bill Items ({editItems.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowEditAddItemForm((v) => !v)}
+                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#348bdd]/30 bg-[#348bdd]/5 text-[#348bdd] text-[11px] font-medium hover:bg-[#348bdd]/10 cursor-pointer"
+                  >
+                    <Plus size={12} />
+                    <span>Add Item</span>
+                  </button>
+                </div>
+
+                {showEditAddItemForm && (
+                  <div className="p-3 rounded-xl border border-[#348bdd]/30 bg-sky-50/40 space-y-2.5">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      <div className="col-span-2 sm:col-span-2">
+                        <label className="block text-[10px] text-slate-500 mb-0.5">Item Name</label>
+                        <input
+                          type="text"
+                          value={newItemName}
+                          onChange={(e) => setNewItemName(e.target.value)}
+                          placeholder="e.g. Kaju Katli"
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs focus:outline-none focus:border-[#348bdd]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-slate-500 mb-0.5">Unit</label>
+                        <select
+                          value={newItemUnit}
+                          onChange={(e) => setNewItemUnit(e.target.value)}
+                          className="w-full px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-xs focus:outline-none focus:border-[#348bdd]"
+                        >
+                          <option value="KG">KG</option>
+                          <option value="piece">piece</option>
+                          <option value="box">box</option>
+                          <option value="pkt">pkt</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-slate-500 mb-0.5">Qty</label>
+                        <input
+                          type="number"
+                          step="any"
+                          min="0"
+                          value={newItemQty}
+                          onChange={(e) => setNewItemQty(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-mono focus:outline-none focus:border-[#348bdd]"
+                        />
+                      </div>
+                    </div>
+                    <div className="flex items-end justify-between gap-2">
+                      <div className="w-36">
+                        <label className="block text-[10px] text-slate-500 mb-0.5">Rate (₹)</label>
+                        <input
+                          type="number"
+                          step="any"
+                          min="0"
+                          value={newItemRate}
+                          onChange={(e) => setNewItemRate(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-mono focus:outline-none focus:border-[#348bdd]"
+                        />
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowEditAddItemForm(false)}
+                          className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 text-[11px] font-medium cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleAddCustomItemInEdit}
+                          className="px-3 py-1.5 rounded-lg bg-[#348bdd] hover:bg-[#2b7bc4] text-white text-[11px] font-medium cursor-pointer"
+                        >
+                          Add to Bill
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-100">
+                  {editItems.length === 0 ? (
+                    <div className="p-4 text-center text-slate-400">No sweet items in this bill.</div>
+                  ) : (
+                    editItems.map((item) => (
+                      <div key={item.id} className="p-2.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="font-semibold text-slate-900 truncate">{item.name}</div>
+                          <div className="text-[10px] text-slate-400 font-mono">Unit: {item.unit}</div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <div className="w-20">
+                            <label className="block text-[9px] text-slate-400 font-mono">QTY</label>
+                            <input
+                              type="number"
+                              step="any"
+                              min="0"
+                              value={item.quantity}
+                              onChange={(e) => {
+                                const qty = Math.max(0, Number(e.target.value) || 0);
+                                setEditItems((prev) =>
+                                  prev.map((it) =>
+                                    it.id === item.id
+                                      ? { ...it, quantity: qty, totalAmount: Number((qty * it.rate).toFixed(2)) }
+                                      : it
+                                  )
+                                );
+                              }}
+                              className="w-full px-2 py-1 rounded border border-slate-200 font-mono text-xs focus:outline-none focus:border-[#348bdd]"
+                            />
+                          </div>
+                          <div className="w-24">
+                            <label className="block text-[9px] text-slate-400 font-mono">RATE (₹)</label>
+                            <input
+                              type="number"
+                              step="any"
+                              min="0"
+                              value={item.rate}
+                              onChange={(e) => {
+                                const rate = Math.max(0, Number(e.target.value) || 0);
+                                setEditItems((prev) =>
+                                  prev.map((it) =>
+                                    it.id === item.id
+                                      ? { ...it, rate, totalAmount: Number((it.quantity * rate).toFixed(2)) }
+                                      : it
+                                  )
+                                );
+                              }}
+                              className="w-full px-2 py-1 rounded border border-slate-200 font-mono text-xs focus:outline-none focus:border-[#348bdd]"
+                            />
+                          </div>
+                          <div className="w-20 text-right font-mono">
+                            <div className="text-[9px] text-slate-400">TOTAL</div>
+                            <div className="font-bold text-slate-900">₹{Number(item.totalAmount || 0).toFixed(2)}</div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setEditItems((prev) => prev.filter((it) => it.id !== item.id))}
+                            className="p-1.5 rounded border border-rose-200 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                            title="Remove item"
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              {/* Additional Attachments Section */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-mono uppercase text-slate-500 flex items-center gap-1.5">
+                    <Sparkles size={12} className="text-[#348bdd]" />
+                    <span>Additional Attachments ({editAttachments.length})</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetAttForm("box");
+                      setShowEditAttForm((v) => !v);
+                    }}
+                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#348bdd]/30 bg-[#348bdd]/5 text-[#348bdd] text-[11px] font-medium hover:bg-[#348bdd]/10 cursor-pointer"
+                  >
+                    <Plus size={12} />
+                    <span>Add Attachment</span>
+                  </button>
+                </div>
+
+                {showEditAttForm && (
+                  <div className="p-3.5 rounded-xl border border-[#348bdd]/30 bg-sky-50/40 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold text-slate-800">
+                        {editingBillAttId ? "Edit Attachment" : "Add Attachment (Box / Sticker)"}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {(["box", "sticker"] as const).map((t) => (
+                          <button
+                            key={t}
+                            type="button"
+                            onClick={() => {
+                              setAttFormType(t);
+                              setAttFormUtilityId("");
+                            }}
+                            className={`px-2.5 py-0.5 rounded text-[11px] font-medium capitalize cursor-pointer border ${
+                              attFormType === t
+                                ? "bg-[#348bdd] text-white border-[#348bdd]"
+                                : "bg-white text-slate-600 border-slate-200"
+                            }`}
+                          >
+                            {t}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {availableUtilities.filter((u) => u.type === attFormType).length > 0 && (
+                      <div>
+                        <label className="block text-[10px] text-slate-500 mb-0.5">
+                          Select Utility Item (or type custom below)
+                        </label>
+                        <select
+                          value={attFormUtilityId}
+                          onChange={(e) => {
+                            const uid = e.target.value;
+                            setAttFormUtilityId(uid);
+                            const found = availableUtilities.find((u) => u.id === uid);
+                            if (found) {
+                              setAttFormName(found.name);
+                              setAttFormRate(String(found.price || 0));
+                            }
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs focus:outline-none focus:border-[#348bdd]"
+                        >
+                          <option value="">-- Custom / Select {attFormType} --</option>
+                          {availableUtilities
+                            .filter((u) => u.type === attFormType)
+                            .map((u) => (
+                              <option key={u.id} value={u.id}>
+                                {u.name} (₹{u.price})
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                      <div className="sm:col-span-2">
+                        <label className="block text-[10px] text-slate-500 mb-0.5">Name</label>
+                        <input
+                          type="text"
+                          value={attFormName}
+                          onChange={(e) => setAttFormName(e.target.value)}
+                          placeholder="Attachment name"
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs focus:outline-none focus:border-[#348bdd]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-slate-500 mb-0.5">Qty (pc)</label>
+                        <input
+                          type="number"
+                          step="any"
+                          min="1"
+                          value={attFormQty}
+                          onChange={(e) => setAttFormQty(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-mono focus:outline-none focus:border-[#348bdd]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-slate-500 mb-0.5">Rate (₹)</label>
+                        <input
+                          type="number"
+                          step="any"
+                          min="0"
+                          value={attFormRate}
+                          onChange={(e) => setAttFormRate(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-mono focus:outline-none focus:border-[#348bdd]"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-end gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowEditAttForm(false);
+                          resetAttForm();
+                        }}
+                        className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 text-[11px] font-medium cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleSaveAttachmentInEdit}
+                        className="px-3.5 py-1.5 rounded-lg bg-[#348bdd] hover:bg-[#2b7bc4] text-white text-[11px] font-medium cursor-pointer"
+                      >
+                        {editingBillAttId ? "Update Attachment" : "Add Attachment"}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-100">
+                  {editAttachments.length === 0 ? (
+                    <div className="p-3 text-center text-slate-400">
+                      No additional attachments on this bill.
+                    </div>
+                  ) : (
+                    editAttachments.map((att) => (
+                      <div key={att.id} className="p-2.5 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[9px] font-semibold uppercase shrink-0 ${
+                              att.type === "box"
+                                ? "bg-amber-100 text-amber-800"
+                                : "bg-sky-100 text-sky-800"
+                            }`}
+                          >
+                            {att.type}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="font-semibold text-slate-900 truncate">{att.name}</div>
+                            <div className="text-[10px] text-slate-400 font-mono">
+                              {att.quantity} pc × ₹{Number(att.rate || 0).toFixed(2)} ={" "}
+                              <span className="text-slate-800 font-semibold">
+                                ₹{Number(att.totalAmount || 0).toFixed(2)}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingBillAttId(att.id);
+                              setAttFormType(att.type);
+                              setAttFormUtilityId(att.utilityId || "");
+                              setAttFormName(att.name);
+                              setAttFormQty(String(att.quantity));
+                              setAttFormRate(String(att.rate));
+                              setShowEditAttForm(true);
+                            }}
+                            className="p-1.5 rounded border border-amber-200 text-amber-600 hover:bg-amber-50 cursor-pointer"
+                            title="Edit attachment"
+                          >
+                            <Edit2 size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditAttachments((prev) => prev.filter((a) => a.id !== att.id))}
+                            className="p-1.5 rounded border border-rose-200 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                            title="Delete attachment"
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              {/* Payment & Totals */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+                  <div>
+                    <label className="block text-[10px] font-mono uppercase text-slate-500 mb-1">
+                      Discount (₹)
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={editDiscount}
+                      onChange={(e) => setEditDiscount(e.target.value)}
+                      className="w-full px-3 py-1.5 rounded-lg border border-slate-200 bg-white font-mono text-xs focus:outline-none focus:border-[#348bdd]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-mono uppercase text-slate-500 mb-1">
+                      Payment Method
+                    </label>
+                    <select
+                      value={editPaymentMethod}
+                      onChange={(e) => {
+                        const mode = e.target.value;
+                        setEditPaymentMethod(mode);
+                        if (mode !== "Credit") {
+                          setEditReceivedAmount(String(editFinancials.grandTotal));
+                        }
+                      }}
+                      className="w-full px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs focus:outline-none focus:border-[#348bdd]"
+                    >
+                      <option value="Cash">Cash</option>
+                      <option value="UPI">UPI</option>
+                      <option value="Card">Card</option>
+                      <option value="Split">Split</option>
+                      <option value="Credit">Unpaid / Credit</option>
+                    </select>
+                  </div>
+                  {editPaymentMethod === "Credit" && (
+                    <div>
+                      <label className="block text-[10px] font-mono uppercase text-slate-500 mb-1">
+                        Received Amount (₹)
+                      </label>
+                      <input
+                        type="number"
+                        step="any"
+                        min="0"
+                        value={editReceivedAmount}
+                        onChange={(e) => setEditReceivedAmount(e.target.value)}
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-200 bg-white font-mono text-xs focus:outline-none focus:border-[#348bdd]"
+                      />
+                    </div>
+                  )}
+                  {editPaymentMethod === "Split" && (
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <div>
+                        <label className="block text-[9px] text-slate-500 font-mono">Cash</label>
+                        <input
+                          type="number"
+                          value={editSplitCash}
+                          onChange={(e) => setEditSplitCash(e.target.value)}
+                          className="w-full px-2 py-1 rounded border border-slate-200 bg-white font-mono text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[9px] text-slate-500 font-mono">UPI</label>
+                        <input
+                          type="number"
+                          value={editSplitUpi}
+                          onChange={(e) => setEditSplitUpi(e.target.value)}
+                          className="w-full px-2 py-1 rounded border border-slate-200 bg-white font-mono text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[9px] text-slate-500 font-mono">Card</label>
+                        <input
+                          type="number"
+                          value={editSplitCard}
+                          onChange={(e) => setEditSplitCard(e.target.value)}
+                          className="w-full px-2 py-1 rounded border border-slate-200 bg-white font-mono text-xs"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5 font-mono text-xs">
+                  <div className="flex justify-between text-slate-600">
+                    <span>Sweets Subtotal:</span>
+                    <span>₹{editFinancials.itemsSubtotal.toFixed(2)}</span>
+                  </div>
+                  <div className="flex justify-between text-slate-600">
+                    <span>Attachments Total:</span>
+                    <span>₹{editFinancials.attachmentsTotal.toFixed(2)}</span>
+                  </div>
+                  <div className="flex justify-between text-slate-700 font-medium pt-1 border-t border-slate-200/70">
+                    <span>Bill Subtotal:</span>
+                    <span>₹{editFinancials.subtotal.toFixed(2)}</span>
+                  </div>
+                  {editFinancials.discount > 0 && (
+                    <div className="flex justify-between text-emerald-600">
+                      <span>Discount:</span>
+                      <span>-₹{editFinancials.discount.toFixed(2)}</span>
+                    </div>
+                  )}
+                  <div className="flex justify-between text-slate-600">
+                    <span>Taxable Value:</span>
+                    <span>₹{editFinancials.taxableSubtotal.toFixed(2)}</span>
+                  </div>
+                  {editFinancials.isGstEnabled && (
+                    <div className="flex justify-between text-slate-500 text-[11px]">
+                      <span>GST ({editFinancials.gstPct}% {editFinancials.gstType === "exclusive" ? "Excl." : "Incl."}):</span>
+                      <span>₹{editFinancials.totalGst.toFixed(2)}</span>
+                    </div>
+                  )}
+                  {Math.abs(editFinancials.roundOff) >= 0.01 && (
+                    <div className="flex justify-between text-slate-500 text-[11px]">
+                      <span>Round Off:</span>
+                      <span>
+                        {editFinancials.roundOff > 0 ? "+" : "-"}₹{Math.abs(editFinancials.roundOff).toFixed(2)}
+                      </span>
+                    </div>
+                  )}
+                  <div className="pt-2 border-t border-slate-200 flex justify-between font-bold text-sm text-slate-900">
+                    <span>Grand Total:</span>
+                    <span className="text-[#348bdd]">₹{editFinancials.grandTotal.toFixed(2)}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Modal Footer */}
+            <div className="px-6 py-3 border-t border-slate-200 bg-slate-50/70 flex items-center justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={isSavingEdit}
+                onClick={() => setEditingSale(null)}
+                className="px-4 py-1.5 rounded-lg border border-slate-200 text-slate-600 text-xs font-medium cursor-pointer hover:bg-slate-100 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isSavingEdit}
+                onClick={handleSaveEditedBill}
+                className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-[#348bdd] hover:bg-[#2b7bc4] text-white text-xs font-semibold cursor-pointer shadow-2xs disabled:opacity-50"
+              >
+                {isSavingEdit ? (
+                  <>
+                    <Loader2 size={13} className="animate-spin" />
+                    <span>Saving...</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 size={13} />
+                    <span>Save Bill Changes</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Super Admin: Delete Bill Confirmation Modal */}
+      <ConfirmationModal
+        isOpen={isSuperAdmin && !!deletingSale}
+        title="Delete Bill Permanently?"
+        message={
+          deletingSale
+            ? `Are you sure you want to delete bill ${
+                deletingSale.billNumber || deletingSale.orderNumber
+              } (Grand Total: ₹${deletingSale.grandTotal})? This action cannot be undone.`
+            : ""
+        }
+        confirmText="Delete Bill"
+        cancelText="Cancel"
+        isDeleting={isDeletingSale}
+        onConfirm={handleConfirmDeleteSale}
+        onCancel={() => !isDeletingSale && setDeletingSale(null)}
+      />
     </div>
   );
 }

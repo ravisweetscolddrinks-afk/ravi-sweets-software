@@ -1564,6 +1564,19 @@ export default function OrdersPage() {
         rate: i.rate,
         totalAmount: i.totalAmount,
       })),
+      additionalAttachments: (order.additionalAttachments || []).map((a) => ({
+        name: a.name,
+        type: a.type,
+        quantity: a.quantity,
+        rate: a.rate,
+        totalAmount: a.totalAmount,
+      })),
+      attachmentsTotal:
+        order.attachmentsTotal ??
+        (order.additionalAttachments || []).reduce(
+          (s, a) => s + (Number(a.totalAmount) || 0),
+          0
+        ),
       subtotal: tax.subtotal,
       discount: tax.discount,
       taxableSubtotal: tax.taxableSubtotal,

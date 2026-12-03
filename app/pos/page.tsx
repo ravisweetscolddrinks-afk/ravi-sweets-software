@@ -213,6 +213,7 @@ export default function PosBillingPage() {
 
   // Additional Attachments state
   const [attachments, setAttachments] = useState<AdditionalAttachment[]>([]);
+  const [editingAttachmentId, setEditingAttachmentId] = useState<string | null>(null);
   const [isAttachmentsOpen, setIsAttachmentsOpen] = useState<boolean>(false);
   const [isAddAttachmentModalOpen, setIsAddAttachmentModalOpen] = useState<boolean>(false);
   const [availableUtilities, setAvailableUtilities] = useState<UtilityItem[]>([]);
@@ -606,6 +607,29 @@ export default function PosBillingPage() {
       return;
     }
 
+    if (editingAttachmentId) {
+      setAttachments((prev) =>
+        prev.map((att) =>
+          att.id === editingAttachmentId
+            ? {
+                ...att,
+                utilityId: selectedUtilityId || undefined,
+                type: newAttachmentType,
+                name,
+                quantity: qty,
+                rate,
+                totalAmount: Number((qty * rate).toFixed(2)),
+              }
+            : att
+        )
+      );
+      setEditingAttachmentId(null);
+      setIsAddAttachmentModalOpen(false);
+      setIsAttachmentsOpen(true);
+      showToast(`Updated ${qty} × ${name}`, "success");
+      return;
+    }
+
     const newLine: AdditionalAttachment = {
       id: `att_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
       utilityId: selectedUtilityId || undefined,
@@ -620,6 +644,16 @@ export default function PosBillingPage() {
     setIsAddAttachmentModalOpen(false);
     setIsAttachmentsOpen(true);
     showToast(`Added ${qty} × ${name}`, "success");
+  };
+
+  const handleOpenEditAttachment = (att: AdditionalAttachment) => {
+    setEditingAttachmentId(att.id);
+    setNewAttachmentType(att.type === "sticker" ? "sticker" : "box");
+    setSelectedUtilityId(att.utilityId || "");
+    setCustomAttachmentName(att.name);
+    setAttachmentQty(att.quantity);
+    setAttachmentRate(att.rate);
+    setIsAddAttachmentModalOpen(true);
   };
 
   const handleRemoveAttachment = (attId: string) => {
@@ -1413,6 +1447,15 @@ export default function PosBillingPage() {
           rate: i.rate,
           totalAmount: i.totalAmount,
         })),
+        additionalAttachments: attachments.map((a) => ({
+          name: a.name,
+          type: a.type,
+          quantity: a.quantity,
+          rate: a.rate,
+          totalAmount: a.totalAmount,
+        })),
+        attachmentsTotal: financials.attachmentsTotal,
+        itemsSubtotal: financials.itemsSubtotal,
         subtotal: financials.displaySubtotal,
         discount: financials.displayDiscount,
         taxableSubtotal: financials.taxableSubtotal,
@@ -2048,13 +2091,21 @@ export default function PosBillingPage() {
                             </span>
                           </div>
 
-                          <div className="flex items-center gap-2 shrink-0">
+                          <div className="flex items-center gap-1.5 shrink-0">
                             <span className="text-[11px] text-slate-400 font-mono">
                               {att.quantity} × ₹{att.rate}
                             </span>
                             <span className="text-xs font-mono font-bold text-slate-900">
                               ₹{att.totalAmount.toFixed(2)}
                             </span>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEditAttachment(att)}
+                              className="p-1 rounded text-slate-400 hover:text-[#348bdd] hover:bg-sky-50 cursor-pointer"
+                              title="Edit attachment"
+                            >
+                              <Edit2 size={12} />
+                            </button>
                             <button
                               type="button"
                               onClick={() => handleRemoveAttachment(att.id)}
@@ -2072,6 +2123,7 @@ export default function PosBillingPage() {
                   <button
                     type="button"
                     onClick={() => {
+                      setEditingAttachmentId(null);
                       setNewAttachmentType("box");
                       setSelectedUtilityId("");
                       setCustomAttachmentName("");
@@ -3070,12 +3122,15 @@ export default function PosBillingPage() {
                   <Boxes size={14} />
                 </div>
                 <h3 className="text-xs font-bold text-slate-800">
-                  Add Additional Attachment
+                  {editingAttachmentId ? "Edit Attachment" : "Add Additional Attachment"}
                 </h3>
               </div>
               <button
                 type="button"
-                onClick={() => setIsAddAttachmentModalOpen(false)}
+                onClick={() => {
+                  setEditingAttachmentId(null);
+                  setIsAddAttachmentModalOpen(false);
+                }}
                 className="p-1 text-slate-400 hover:text-slate-600 rounded-md hover:bg-slate-100 cursor-pointer"
               >
                 <X size={15} />
@@ -3235,7 +3290,10 @@ export default function PosBillingPage() {
               <div className="pt-1 flex items-center justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setIsAddAttachmentModalOpen(false)}
+                  onClick={() => {
+                    setEditingAttachmentId(null);
+                    setIsAddAttachmentModalOpen(false);
+                  }}
                   className="px-3 py-1.5 text-xs text-slate-600 hover:text-slate-800 rounded-lg hover:bg-slate-100 cursor-pointer"
                 >
                   Cancel
@@ -3244,7 +3302,7 @@ export default function PosBillingPage() {
                   type="submit"
                   className="px-4 py-1.5 text-xs font-semibold text-white bg-[#348bdd] hover:bg-[#2c77be] rounded-lg shadow-2xs cursor-pointer"
                 >
-                  Add Attachment
+                  {editingAttachmentId ? "Save Changes" : "Add Attachment"}
                 </button>
               </div>
             </form>

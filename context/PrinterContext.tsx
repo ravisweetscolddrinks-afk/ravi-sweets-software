@@ -25,6 +25,14 @@ export interface ReceiptItem {
   totalAmount: number;
 }
 
+export interface ReceiptAttachment {
+  name: string;
+  type?: string;
+  quantity: number;
+  rate: number;
+  totalAmount: number;
+}
+
 export interface ReceiptData {
   orderNumber: string;
   dateStr: string;
@@ -43,6 +51,9 @@ export interface ReceiptData {
   deliveryDate?: string;
   deliveryTime?: string;
   items: ReceiptItem[];
+  additionalAttachments?: ReceiptAttachment[];
+  attachmentsTotal?: number;
+  itemsSubtotal?: number;
   subtotal: number;
   discount: number;
   taxableSubtotal: number;
@@ -178,6 +189,18 @@ function enrichReceiptData(
       ? computedDiff
       : 0;
 
+  const additionalAttachments = Array.isArray(raw.additionalAttachments)
+    ? raw.additionalAttachments
+    : [];
+  const attachmentsTotal =
+    raw.attachmentsTotal !== undefined
+      ? Number(raw.attachmentsTotal) || 0
+      : Number(
+          additionalAttachments
+            .reduce((sum, a) => sum + (Number(a.totalAmount) || 0), 0)
+            .toFixed(2)
+        );
+
   return {
     ...raw,
     tradeName,
@@ -187,6 +210,8 @@ function enrichReceiptData(
     storeEmail,
     gstNumber,
     gstType: raw.gstType || gst.pricingType || "inclusive",
+    additionalAttachments,
+    attachmentsTotal,
     subtotal,
     discount,
     taxableSubtotal,
@@ -475,10 +500,50 @@ function buildEscPosBuffer(
   }
 
   pushLine(divider);
-  pushLine(padRow("Total Items:", `${data.items.length}`));
+  if (data.additionalAttachments && data.additionalAttachments.length > 0) {
+    push(0x1b, 0x45, 0x01);
+    pushLine("ADDITIONAL ATTACHMENTS (BOX / STICKER)");
+    push(0x1b, 0x45, 0x00);
+    for (const att of data.additionalAttachments) {
+      const typeTag = att.type ? ` (${att.type})` : "";
+      if (paperSize === "2inch") {
+        pushLine(`${att.name}${typeTag}`);
+        pushLine(
+          padRow(
+            `${att.quantity} x Rs.${Number(att.rate).toFixed(2)}`,
+            `Rs.${Number(att.totalAmount).toFixed(2)}`
+          )
+        );
+      } else {
+        const label = `${att.name}${typeTag}`;
+        const nameCol = label.length > 20 ? label.slice(0, 18) + ".." : label.padEnd(20, " ");
+        const qtyCol = `${att.quantity} pcs`.padStart(9, " ");
+        const rateCol = `@${Number(att.rate).toFixed(0)}`.padStart(8, " ");
+        const amtCol = `Rs.${Number(att.totalAmount).toFixed(2)}`.padStart(11, " ");
+        pushLine(`${nameCol}${qtyCol}${rateCol}${amtCol}`);
+      }
+    }
+    pushLine(divider);
+  }
+  pushLine(
+    padRow(
+      "Total Items:",
+      `${data.items.length}${
+        data.additionalAttachments && data.additionalAttachments.length > 0
+          ? ` (+${data.additionalAttachments.length} att)`
+          : ""
+      }`
+    )
+  );
   pushLine(divider);
 
   // 5. Complete Totals & Tax Breakdown
+  if (data.itemsSubtotal !== undefined && (data.attachmentsTotal || 0) > 0) {
+    pushLine(padRow("Sweets Total:", `Rs.${Number(data.itemsSubtotal).toFixed(2)}`));
+  }
+  if ((data.attachmentsTotal || 0) > 0) {
+    pushLine(padRow("Attachments Total:", `+Rs.${Number(data.attachmentsTotal).toFixed(2)}`));
+  }
   pushLine(padRow("Items Subtotal:", `Rs.${data.subtotal.toFixed(2)}`));
   if (data.discount > 0) {
     pushLine(padRow("Discount:", `-Rs.${data.discount.toFixed(2)}`));
@@ -1167,10 +1232,48 @@ export function PrinterProvider({ children }: { children: React.ReactNode }) {
             </tbody>
           </table>
 
+          {activeReceipt.additionalAttachments && activeReceipt.additionalAttachments.length > 0 && (
+            <>
+              <div style={{ borderTop: "1px dashed #000", margin: "4px 0" }} />
+              <div style={{ fontSize: "9px", fontWeight: "bold", textTransform: "uppercase", marginBottom: "2px" }}>
+                Additional Attachments
+              </div>
+              <table style={{ width: "100%", fontSize: "9.5px", borderCollapse: "collapse" }}>
+                <tbody>
+                  {activeReceipt.additionalAttachments.map((att, idx) => (
+                    <tr key={idx}>
+                      <td style={{ textAlign: "left", padding: "1.5px 0" }}>
+                        {att.name} {att.type ? `(${att.type})` : ""}
+                      </td>
+                      <td style={{ textAlign: "right", padding: "1.5px 0", whiteSpace: "nowrap" }}>
+                        {att.quantity} × ₹{Number(att.rate).toFixed(2)}
+                      </td>
+                      <td style={{ textAlign: "right", padding: "1.5px 0", fontWeight: 600, whiteSpace: "nowrap" }}>
+                        ₹{Number(att.totalAmount).toFixed(2)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </>
+          )}
+
           <div style={{ borderTop: "1px dashed #000", margin: "4px 0" }} />
 
           <table style={{ width: "100%", fontSize: "10px", borderCollapse: "collapse" }}>
             <tbody>
+              {activeReceipt.itemsSubtotal !== undefined && (activeReceipt.attachmentsTotal || 0) > 0 && (
+                <tr>
+                  <td style={{ textAlign: "left" }}>Sweets Total:</td>
+                  <td style={{ textAlign: "right" }}>₹{Number(activeReceipt.itemsSubtotal).toFixed(2)}</td>
+                </tr>
+              )}
+              {(activeReceipt.attachmentsTotal || 0) > 0 && (
+                <tr>
+                  <td style={{ textAlign: "left" }}>Attachments Total:</td>
+                  <td style={{ textAlign: "right" }}>+₹{Number(activeReceipt.attachmentsTotal).toFixed(2)}</td>
+                </tr>
+              )}
               <tr>
                 <td style={{ textAlign: "left" }}>Items Subtotal:</td>
                 <td style={{ textAlign: "right" }}>₹{activeReceipt.subtotal.toFixed(2)}</td>
