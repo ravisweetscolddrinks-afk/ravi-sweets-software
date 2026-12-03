@@ -5,13 +5,16 @@ import {
   collection,
   query,
   orderBy,
+  where,
   onSnapshot,
   doc,
   addDoc,
   setDoc,
   deleteDoc,
   getDoc,
+  getDocs,
   updateDoc,
+  runTransaction,
   serverTimestamp,
   Timestamp,
 } from "firebase/firestore";
@@ -131,6 +134,22 @@ function getTodayDateStr(): string {
   ).padStart(2, "0")}`;
 }
 
+function getDateDdmmyyyyPrefix(dateStr?: string): string {
+  if (dateStr) {
+    const parts = dateStr.split("-");
+    if (parts.length === 3) {
+      const yyyy = parts[0].padStart(4, "0");
+      const mm = parts[1].padStart(2, "0");
+      const dd = parts[2].padStart(2, "0");
+      return `${dd}${mm}${yyyy}`;
+    }
+  }
+  const now = new Date();
+  return `${String(now.getDate()).padStart(2, "0")}${String(
+    now.getMonth() + 1
+  ).padStart(2, "0")}${now.getFullYear()}`;
+}
+
 export default function PosBillingPage() {
   const { showToast } = useToast();
   const { printReceipt, settings, setIsConnectModalOpen } = usePrinter();
@@ -143,6 +162,8 @@ export default function PosBillingPage() {
   const [roundoffRules, setRoundoffRules] = useState<RoundoffRule[]>([]);
   const [selectedStoreId, setSelectedStoreId] = useState<string>("");
   const [billingDate, setBillingDate] = useState<string>(getTodayDateStr());
+  const [dailyCounterSerial, setDailyCounterSerial] = useState<number>(0);
+  const [dailySalesMaxSerial, setDailySalesMaxSerial] = useState<number>(0);
   const [gstConfig, setGstConfig] = useState<{
     enabled: boolean;
     percentage: number;
@@ -214,6 +235,11 @@ export default function PosBillingPage() {
   const [editingLineId, setEditingLineId] = useState<string | null>(null);
   const [weightInput, setWeightInput] = useState<number | string>("");
   const [amountInput, setAmountInput] = useState<number | string>("");
+  const [editingPieceQtyText, setEditingPieceQtyText] = useState<Record<string, string>>({});
+  const [isPieceModalOpen, setIsPieceModalOpen] = useState<boolean>(false);
+  const [pieceModalLine, setPieceModalLine] = useState<PosCartLine | null>(null);
+  const [pieceQtyInput, setPieceQtyInput] = useState<string>("");
+  const [pieceAmountInput, setPieceAmountInput] = useState<string>("");
 
   // Customer Form
   const [customerForm, setCustomerForm] = useState({
@@ -389,6 +415,50 @@ export default function PosBillingPage() {
       unsubUtilities();
     };
   }, [selectedStoreId]);
+
+  // Real-time daily bill counter listener for DDMMYYYY + serial format (resets to 1 each day)
+  useEffect(() => {
+    const activeDate = billingDate || getTodayDateStr();
+    const prefix = getDateDdmmyyyyPrefix(activeDate);
+
+    const unsubCounter = onSnapshot(
+      doc(db, "pos_bill_counters", activeDate),
+      (snap) => {
+        if (snap.exists()) {
+          setDailyCounterSerial(Number(snap.data().lastSerial) || 0);
+        } else {
+          setDailyCounterSerial(0);
+        }
+      },
+      (err) => console.warn("Bill counter listener error:", err)
+    );
+
+    const unsubDaySales = onSnapshot(
+      query(collection(db, "walk_in_sales"), where("date", "==", activeDate)),
+      (snap) => {
+        let maxSerial = 0;
+        snap.docs.forEach((d) => {
+          const bn = String(d.data().billNumber || "");
+          if (bn.startsWith(prefix)) {
+            const suffix = bn.slice(prefix.length);
+            if (/^\d+$/.test(suffix)) {
+              const num = parseInt(suffix, 10);
+              if (!isNaN(num) && num < 1000000 && num > maxSerial) {
+                maxSerial = num;
+              }
+            }
+          }
+        });
+        setDailySalesMaxSerial(maxSerial);
+      },
+      (err) => console.warn("Daily sales bill counter error:", err)
+    );
+
+    return () => {
+      unsubCounter();
+      unsubDaySales();
+    };
+  }, [billingDate]);
 
   // Current Store
   const currentStore = useMemo(() => {
@@ -868,6 +938,13 @@ export default function PosBillingPage() {
 
   // Update piece item quantity
   const handleUpdateQuantity = (lineId: string, newQty: number) => {
+    setEditingPieceQtyText((prev) => {
+      if (!(lineId in prev)) return prev;
+      const next = { ...prev };
+      delete next[lineId];
+      return next;
+    });
+
     if (newQty <= 0) {
       handleRemoveLine(lineId);
       return;
@@ -883,6 +960,27 @@ export default function PosBillingPage() {
           : i
       )
     );
+  };
+
+  // Open edit modal for piece/box/tray item
+  const handleOpenEditPiece = (line: PosCartLine) => {
+    setPieceModalLine(line);
+    setPieceQtyInput(String(line.quantity));
+    setPieceAmountInput(String(line.totalAmount));
+    setIsPieceModalOpen(true);
+  };
+
+  // Confirm piece quantity edit modal
+  const handleConfirmPieceItem = () => {
+    if (!pieceModalLine) return;
+    const parsedQty = Math.round(Number(pieceQtyInput));
+    if (isNaN(parsedQty) || parsedQty <= 0) {
+      showToast("Please enter a valid quantity (minimum 1)", "error");
+      return;
+    }
+    handleUpdateQuantity(pieceModalLine.lineId, parsedQty);
+    setIsPieceModalOpen(false);
+    setPieceModalLine(null);
   };
 
   // Open edit for weight item
@@ -902,12 +1000,19 @@ export default function PosBillingPage() {
   };
 
   const handleRemoveLine = (lineId: string) => {
+    setEditingPieceQtyText((prev) => {
+      if (!(lineId in prev)) return prev;
+      const next = { ...prev };
+      delete next[lineId];
+      return next;
+    });
     setCart((prev) => prev.filter((i) => i.lineId !== lineId));
   };
 
   // Clear entire cart
   const handleClearCart = () => {
     setCart([]);
+    setEditingPieceQtyText({});
     setAttachments([]);
     setActiveDraftId(null);
     setSelectedCustomerId("");
@@ -918,24 +1023,63 @@ export default function PosBillingPage() {
     setBillingDate(getTodayDateStr());
   };
 
-  // Generate numeric bill number: YYMMDDHHMMSS (using selected billing date if custom)
+  // Preview next sequential daily bill number: DDMMYYYY + serial (starts from 1 each day)
   const generateNumericBillNumber = (customDateStr?: string) => {
-    const now = new Date();
-    let yy: string, mm: string, dd: string;
-    if (customDateStr) {
-      const parts = customDateStr.split("-");
-      yy = parts[0]?.slice(-2) || String(now.getFullYear()).slice(-2);
-      mm = (parts[1] || "").padStart(2, "0");
-      dd = (parts[2] || "").padStart(2, "0");
-    } else {
-      yy = String(now.getFullYear()).slice(-2);
-      mm = String(now.getMonth() + 1).padStart(2, "0");
-      dd = String(now.getDate()).padStart(2, "0");
+    const activeDate = customDateStr || billingDate || getTodayDateStr();
+    const prefix = getDateDdmmyyyyPrefix(activeDate);
+    if (activeDate === (billingDate || getTodayDateStr())) {
+      const nextSerial = Math.max(dailyCounterSerial, dailySalesMaxSerial) + 1;
+      return `${prefix}${nextSerial}`;
     }
-    const hh = String(now.getHours()).padStart(2, "0");
-    const min = String(now.getMinutes()).padStart(2, "0");
-    const ss = String(now.getSeconds()).padStart(2, "0");
-    return `${yy}${mm}${dd}${hh}${min}${ss}`;
+    return `${prefix}1`;
+  };
+
+  // Atomically allocate & increment the daily sequential bill number in Firestore: DDMMYYYY1, DDMMYYYY2...
+  const allocateSequentialBillNumber = async (dateStr: string): Promise<string> => {
+    const prefix = getDateDdmmyyyyPrefix(dateStr);
+    let maxExistingForDate = dateStr === (billingDate || getTodayDateStr()) ? dailySalesMaxSerial : 0;
+
+    try {
+      const existingDaySnap = await getDocs(
+        query(collection(db, "walk_in_sales"), where("date", "==", dateStr))
+      );
+      existingDaySnap.docs.forEach((d) => {
+        const bn = String(d.data().billNumber || "");
+        if (bn.startsWith(prefix)) {
+          const suffix = bn.slice(prefix.length);
+          if (/^\d+$/.test(suffix)) {
+            const num = parseInt(suffix, 10);
+            if (!isNaN(num) && num < 1000000 && num > maxExistingForDate) {
+              maxExistingForDate = num;
+            }
+          }
+        }
+      });
+    } catch (err) {
+      console.warn("Failed checking day sales for bill serial:", err);
+    }
+
+    const counterRef = doc(db, "pos_bill_counters", dateStr);
+    const allocatedBillNumber = await runTransaction(db, async (transaction) => {
+      const counterSnap = await transaction.get(counterRef);
+      const currentCounter = counterSnap.exists()
+        ? Number(counterSnap.data().lastSerial) || 0
+        : 0;
+      const nextSerial = Math.max(currentCounter, maxExistingForDate) + 1;
+      transaction.set(
+        counterRef,
+        {
+          date: dateStr,
+          prefix,
+          lastSerial: nextSerial,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      return `${prefix}${nextSerial}`;
+    });
+
+    return allocatedBillNumber;
   };
 
   // Safeguard against any undefined fields in Firestore writes
@@ -969,7 +1113,10 @@ export default function PosBillingPage() {
     }
 
     try {
-      const billNumber = generateNumericBillNumber(billingDate);
+      const existingDraft = activeDraftId ? draftedBills.find((d) => d.id === activeDraftId) : null;
+      const billNumber =
+        existingDraft?.billNumber ||
+        `DRAFT-${getDateDdmmyyyyPrefix(billingDate)}-${draftedBills.length + 1}`;
       const draftData = {
         billNumber,
         storeId: selectedStoreId,
@@ -1020,6 +1167,7 @@ export default function PosBillingPage() {
     setSelectedStoreId(draft.storeId || selectedStoreId);
     setSelectedCustomerId(draft.customerId || "");
     setCart(draft.items || []);
+    setEditingPieceQtyText({});
     setAttachments(draft.additionalAttachments || []);
     setDiscountAmount(draft.discount || "");
     setPaymentMode((draft.paymentMethod as PaymentMode) || "Cash");
@@ -1091,7 +1239,7 @@ export default function PosBillingPage() {
         now.getSeconds()
       );
 
-      const billNumber = generateNumericBillNumber(dateStr);
+      const billNumber = await allocateSequentialBillNumber(dateStr);
 
       const isCredit = paymentMode === "Credit";
       const numReceived = isCredit ? creditCalculations.numReceived : financials.grandTotal;
@@ -1669,6 +1817,16 @@ export default function PosBillingPage() {
                 )}
               </div>
             )}
+
+            {/* Next Sequential Bill Number Bar */}
+            <div className="flex items-center justify-between px-2.5 py-1 bg-white/80 rounded-lg border border-slate-200/80 text-[11px] font-mono">
+              <span className="text-slate-400 font-sans uppercase text-[10px] font-medium">
+                Next Bill No:
+              </span>
+              <span className="font-semibold text-slate-800">
+                #{generateNumericBillNumber(billingDate)}
+              </span>
+            </div>
           </div>
 
           {/* Unified Middle Scrollable Area: Cart Items + Financial Summary & Payment */}
@@ -1706,7 +1864,7 @@ export default function PosBillingPage() {
                     </div>
 
                     {/* Quantity Adjustment Controls */}
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5 shrink-0">
                       {isWeight ? (
                         <button
                           onClick={() => handleOpenEditWeight(line)}
@@ -1717,25 +1875,80 @@ export default function PosBillingPage() {
                           <Edit2 size={11} className="text-slate-400" />
                         </button>
                       ) : (
-                        <div className="flex items-center border border-slate-200 rounded-lg overflow-hidden bg-slate-50 shadow-2xs">
+                        <div className="flex items-center gap-1">
+                          <div className="flex items-center border border-slate-200 rounded-lg overflow-hidden bg-slate-50 shadow-2xs">
+                            <button
+                              type="button"
+                              onClick={() => handleUpdateQuantity(line.lineId, line.quantity - 1)}
+                              className="p-1 hover:bg-slate-200 text-slate-600 transition-colors cursor-pointer"
+                              title="Decrease quantity"
+                            >
+                              <Minus size={11} />
+                            </button>
+                            <input
+                              type="number"
+                              min="1"
+                              step="1"
+                              value={editingPieceQtyText[line.lineId] ?? String(line.quantity)}
+                              onFocus={(e) => e.currentTarget.select()}
+                              onWheel={(e) => e.currentTarget.blur()}
+                              onChange={(e) => {
+                                const raw = e.target.value;
+                                setEditingPieceQtyText((prev) => ({ ...prev, [line.lineId]: raw }));
+                                const parsed = parseInt(raw, 10);
+                                if (raw !== "" && !isNaN(parsed) && parsed >= 1) {
+                                  setCart((prev) =>
+                                    prev.map((i) =>
+                                      i.lineId === line.lineId
+                                        ? {
+                                            ...i,
+                                            quantity: parsed,
+                                            totalAmount: Number((parsed * i.rate).toFixed(2)),
+                                          }
+                                        : i
+                                    )
+                                  );
+                                }
+                              }}
+                              onBlur={() => {
+                                const raw = editingPieceQtyText[line.lineId];
+                                if (raw !== undefined) {
+                                  const parsed = parseInt(raw, 10);
+                                  if (!isNaN(parsed) && parsed >= 1) {
+                                    handleUpdateQuantity(line.lineId, parsed);
+                                  } else {
+                                    setEditingPieceQtyText((prev) => {
+                                      const next = { ...prev };
+                                      delete next[line.lineId];
+                                      return next;
+                                    });
+                                  }
+                                }
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  e.currentTarget.blur();
+                                }
+                              }}
+                              className="w-10 py-0.5 text-center text-xs font-mono font-semibold bg-white border-x border-slate-200 focus:outline-none focus:bg-blue-50/40 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleUpdateQuantity(line.lineId, line.quantity + 1)}
+                              className="p-1 hover:bg-slate-200 text-slate-600 transition-colors cursor-pointer"
+                              title="Increase quantity"
+                            >
+                              <Plus size={11} />
+                            </button>
+                          </div>
+
                           <button
-                            onClick={() => handleUpdateQuantity(line.lineId, line.quantity - 1)}
-                            className="p-1 hover:bg-slate-200 text-slate-600 transition-colors cursor-pointer"
+                            type="button"
+                            onClick={() => handleOpenEditPiece(line)}
+                            className="p-1 rounded border border-slate-200 bg-slate-50 hover:bg-blue-50 text-slate-500 hover:text-[#348bdd] transition-colors cursor-pointer shadow-2xs"
+                            title="Edit quantity in popup"
                           >
-                            <Minus size={11} />
-                          </button>
-                          <input
-                            type="number"
-                            min="1"
-                            value={line.quantity}
-                            onChange={(e) => handleUpdateQuantity(line.lineId, Math.max(1, parseInt(e.target.value) || 1))}
-                            className="w-9 text-center text-xs font-mono font-semibold bg-white border-x border-slate-200 focus:outline-none"
-                          />
-                          <button
-                            onClick={() => handleUpdateQuantity(line.lineId, line.quantity + 1)}
-                            className="p-1 hover:bg-slate-200 text-slate-600 transition-colors cursor-pointer"
-                          >
-                            <Plus size={11} />
+                            <Edit2 size={11} />
                           </button>
                         </div>
                       )}
@@ -2007,7 +2220,7 @@ export default function PosBillingPage() {
                   </div>
                   <div className="flex items-center gap-1.5">
                     <span className="font-mono text-[10px] bg-white px-2 py-0.5 rounded border border-rose-200 text-slate-700 shadow-2xs font-medium">
-                      Bill ID: <span className="text-slate-900 font-bold">#{activeDraftId ? (draftedBills.find(d => d.id === activeDraftId)?.billNumber || activeDraftId.slice(-6).toUpperCase()) : generateNumericBillNumber(billingDate)}</span>
+                      Bill ID: <span className="text-slate-900 font-bold">#{generateNumericBillNumber(billingDate)}</span>
                     </span>
                     <span
                       className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border ${
@@ -2377,6 +2590,124 @@ export default function PosBillingPage() {
                 className="px-4 py-1.5 rounded-lg bg-[#348bdd] hover:bg-[#2b7bc4] text-white text-xs font-semibold cursor-pointer shadow-2xs disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {editingLineId ? "Update Weight" : "Add to Bill"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 3b. Edit Piece / Box Quantity Modal */}
+      {isPieceModalOpen && pieceModalLine && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-2xs p-4">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-sm w-full border border-slate-200 p-5 space-y-4 animate-in fade-in zoom-in-95 duration-150">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="font-semibold text-slate-900 text-sm">
+                  {pieceModalLine.name}
+                </h3>
+                <span className="text-[11px] font-mono text-slate-500">
+                  Rate: ₹{pieceModalLine.rate} / {pieceModalLine.unit}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsPieceModalOpen(false);
+                  setPieceModalLine(null);
+                }}
+                className="p-1 rounded text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {/* Quick Quantity Presets */}
+            <div>
+              <div className="text-[10px] font-mono text-slate-400 uppercase mb-1.5">
+                Quick Quantity Presets
+              </div>
+              <div className="grid grid-cols-4 gap-1.5">
+                {[1, 2, 5, 10, 12, 20, 25, 50].map((q) => (
+                  <button
+                    key={q}
+                    type="button"
+                    onClick={() => {
+                      setPieceQtyInput(String(q));
+                      setPieceAmountInput(String(Number((q * pieceModalLine.rate).toFixed(2))));
+                    }}
+                    className={`py-1.5 rounded-lg border font-mono text-xs font-semibold cursor-pointer ${
+                      Number(pieceQtyInput) === q
+                        ? "border-[#348bdd] bg-blue-50 text-[#348bdd]"
+                        : "border-slate-200 hover:bg-slate-50 text-slate-700"
+                    }`}
+                  >
+                    {q}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Quantity Input */}
+            <div>
+              <label className="block text-[11px] font-mono font-medium text-slate-700 mb-1">
+                Quantity ({pieceModalLine.unit})
+              </label>
+              <input
+                type="number"
+                step="1"
+                min="1"
+                autoFocus
+                placeholder={`Enter quantity in ${pieceModalLine.unit}...`}
+                value={pieceQtyInput}
+                onFocus={(e) => e.currentTarget.select()}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setPieceQtyInput(val);
+                  const num = parseInt(val, 10);
+                  if (val !== "" && !isNaN(num) && num > 0) {
+                    setPieceAmountInput(String(Number((num * pieceModalLine.rate).toFixed(2))));
+                  } else {
+                    setPieceAmountInput("");
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    handleConfirmPieceItem();
+                  }
+                }}
+                onWheel={(e) => e.currentTarget.blur()}
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono text-sm focus:outline-none focus:ring-1 focus:ring-[#348bdd] [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+              />
+            </div>
+
+            {/* Live Total Line Amount Display */}
+            <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-xs flex items-center justify-between font-mono">
+              <span className="text-slate-600">Total Line Amount:</span>
+              <span className="font-bold text-slate-900 text-sm">
+                ₹{pieceAmountInput !== "" ? Number(pieceAmountInput).toFixed(2) : "0.00"}
+              </span>
+            </div>
+
+            {/* Confirm Button */}
+            <div className="pt-2 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsPieceModalOpen(false);
+                  setPieceModalLine(null);
+                }}
+                className="px-3.5 py-1.5 rounded-lg border border-slate-200 text-slate-600 text-xs font-medium cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmPieceItem}
+                disabled={pieceQtyInput === "" || Number(pieceQtyInput) <= 0}
+                className="px-4 py-1.5 rounded-lg bg-[#348bdd] hover:bg-[#2b7bc4] text-white text-xs font-semibold cursor-pointer shadow-2xs disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                Update Quantity
               </button>
             </div>
           </div>
