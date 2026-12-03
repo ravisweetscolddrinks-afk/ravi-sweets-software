@@ -94,6 +94,12 @@ export const SIDEBAR_ITEMS: NavItem[] = [
     category: "Sales & POS",
   },
   {
+    name: "Custom Payments",
+    href: "/custom-payments",
+    icon: Wallet,
+    category: "Sales & POS",
+  },
+  {
     name: "Stores",
     href: "/stores",
     icon: Store,

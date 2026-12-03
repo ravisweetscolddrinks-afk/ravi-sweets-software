@@ -14,7 +14,6 @@ import {
   getDoc,
   getDocs,
   updateDoc,
-  runTransaction,
   serverTimestamp,
   Timestamp,
 } from "firebase/firestore";
@@ -135,20 +134,41 @@ function getTodayDateStr(): string {
   ).padStart(2, "0")}`;
 }
 
-function getDateDdmmyyyyPrefix(dateStr?: string): string {
+function formatBillNumberYymmddhhmmss(dateStr?: string, refDate?: Date): string {
+  const now = refDate || new Date();
+  let yy = String(now.getFullYear()).slice(-2);
+  let mm = String(now.getMonth() + 1).padStart(2, "0");
+  let dd = String(now.getDate()).padStart(2, "0");
+
   if (dateStr) {
     const parts = dateStr.split("-");
     if (parts.length === 3) {
-      const yyyy = parts[0].padStart(4, "0");
-      const mm = parts[1].padStart(2, "0");
-      const dd = parts[2].padStart(2, "0");
-      return `${dd}${mm}${yyyy}`;
+      yy = parts[0].slice(-2).padStart(2, "0");
+      mm = parts[1].padStart(2, "0");
+      dd = parts[2].padStart(2, "0");
     }
   }
-  const now = new Date();
-  return `${String(now.getDate()).padStart(2, "0")}${String(
-    now.getMonth() + 1
-  ).padStart(2, "0")}${now.getFullYear()}`;
+
+  const hh = String(now.getHours()).padStart(2, "0");
+  const min = String(now.getMinutes()).padStart(2, "0");
+  const ss = String(now.getSeconds()).padStart(2, "0");
+  return `${yy}${mm}${dd}${hh}${min}${ss}`;
+}
+
+function LiveBillNumberPreview({ billingDate }: { billingDate: string }) {
+  const [billPreview, setBillPreview] = useState<string>(() =>
+    formatBillNumberYymmddhhmmss(billingDate)
+  );
+
+  useEffect(() => {
+    setBillPreview(formatBillNumberYymmddhhmmss(billingDate));
+    const timer = setInterval(() => {
+      setBillPreview(formatBillNumberYymmddhhmmss(billingDate));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [billingDate]);
+
+  return <>#{billPreview}</>;
 }
 
 export default function PosBillingPage() {
@@ -163,8 +183,7 @@ export default function PosBillingPage() {
   const [roundoffRules, setRoundoffRules] = useState<RoundoffRule[]>([]);
   const [selectedStoreId, setSelectedStoreId] = useState<string>("");
   const [billingDate, setBillingDate] = useState<string>(getTodayDateStr());
-  const [dailyCounterSerial, setDailyCounterSerial] = useState<number>(0);
-  const [dailySalesMaxSerial, setDailySalesMaxSerial] = useState<number>(0);
+  const lastBillNumberRef = useRef<string>("");
   const [gstConfig, setGstConfig] = useState<{
     enabled: boolean;
     percentage: number;
@@ -417,50 +436,6 @@ export default function PosBillingPage() {
       unsubUtilities();
     };
   }, [selectedStoreId]);
-
-  // Real-time daily bill counter listener for DDMMYYYY + serial format (resets to 1 each day)
-  useEffect(() => {
-    const activeDate = billingDate || getTodayDateStr();
-    const prefix = getDateDdmmyyyyPrefix(activeDate);
-
-    const unsubCounter = onSnapshot(
-      doc(db, "pos_bill_counters", activeDate),
-      (snap) => {
-        if (snap.exists()) {
-          setDailyCounterSerial(Number(snap.data().lastSerial) || 0);
-        } else {
-          setDailyCounterSerial(0);
-        }
-      },
-      (err) => console.warn("Bill counter listener error:", err)
-    );
-
-    const unsubDaySales = onSnapshot(
-      query(collection(db, "walk_in_sales"), where("date", "==", activeDate)),
-      (snap) => {
-        let maxSerial = 0;
-        snap.docs.forEach((d) => {
-          const bn = String(d.data().billNumber || "");
-          if (bn.startsWith(prefix)) {
-            const suffix = bn.slice(prefix.length);
-            if (/^\d+$/.test(suffix)) {
-              const num = parseInt(suffix, 10);
-              if (!isNaN(num) && num < 1000000 && num > maxSerial) {
-                maxSerial = num;
-              }
-            }
-          }
-        });
-        setDailySalesMaxSerial(maxSerial);
-      },
-      (err) => console.warn("Daily sales bill counter error:", err)
-    );
-
-    return () => {
-      unsubCounter();
-      unsubDaySales();
-    };
-  }, [billingDate]);
 
   // Current Store
   const currentStore = useMemo(() => {
@@ -1067,63 +1042,30 @@ export default function PosBillingPage() {
     setBillingDate(getTodayDateStr());
   };
 
-  // Preview next sequential daily bill number: DDMMYYYY + serial (starts from 1 each day)
-  const generateNumericBillNumber = (customDateStr?: string) => {
-    const activeDate = customDateStr || billingDate || getTodayDateStr();
-    const prefix = getDateDdmmyyyyPrefix(activeDate);
-    if (activeDate === (billingDate || getTodayDateStr())) {
-      const nextSerial = Math.max(dailyCounterSerial, dailySalesMaxSerial) + 1;
-      return `${prefix}${nextSerial}`;
-    }
-    return `${prefix}1`;
-  };
+  // Generate unique bill number in YYMMDDHHMMSS format
+  const allocateTimestampBillNumber = async (dateStr: string): Promise<string> => {
+    let refDate = new Date();
+    let candidate = formatBillNumberYymmddhhmmss(dateStr, refDate);
 
-  // Atomically allocate & increment the daily sequential bill number in Firestore: DDMMYYYY1, DDMMYYYY2...
-  const allocateSequentialBillNumber = async (dateStr: string): Promise<string> => {
-    const prefix = getDateDdmmyyyyPrefix(dateStr);
-    let maxExistingForDate = dateStr === (billingDate || getTodayDateStr()) ? dailySalesMaxSerial : 0;
+    if (candidate === lastBillNumberRef.current) {
+      refDate = new Date(refDate.getTime() + 1000);
+      candidate = formatBillNumberYymmddhhmmss(dateStr, refDate);
+    }
 
     try {
-      const existingDaySnap = await getDocs(
-        query(collection(db, "walk_in_sales"), where("date", "==", dateStr))
+      const dupSnap = await getDocs(
+        query(collection(db, "walk_in_sales"), where("billNumber", "==", candidate))
       );
-      existingDaySnap.docs.forEach((d) => {
-        const bn = String(d.data().billNumber || "");
-        if (bn.startsWith(prefix)) {
-          const suffix = bn.slice(prefix.length);
-          if (/^\d+$/.test(suffix)) {
-            const num = parseInt(suffix, 10);
-            if (!isNaN(num) && num < 1000000 && num > maxExistingForDate) {
-              maxExistingForDate = num;
-            }
-          }
-        }
-      });
+      if (!dupSnap.empty) {
+        refDate = new Date(refDate.getTime() + 1000);
+        candidate = formatBillNumberYymmddhhmmss(dateStr, refDate);
+      }
     } catch (err) {
-      console.warn("Failed checking day sales for bill serial:", err);
+      console.warn("Failed checking duplicate bill number:", err);
     }
 
-    const counterRef = doc(db, "pos_bill_counters", dateStr);
-    const allocatedBillNumber = await runTransaction(db, async (transaction) => {
-      const counterSnap = await transaction.get(counterRef);
-      const currentCounter = counterSnap.exists()
-        ? Number(counterSnap.data().lastSerial) || 0
-        : 0;
-      const nextSerial = Math.max(currentCounter, maxExistingForDate) + 1;
-      transaction.set(
-        counterRef,
-        {
-          date: dateStr,
-          prefix,
-          lastSerial: nextSerial,
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
-      return `${prefix}${nextSerial}`;
-    });
-
-    return allocatedBillNumber;
+    lastBillNumberRef.current = candidate;
+    return candidate;
   };
 
   // Safeguard against any undefined fields in Firestore writes
@@ -1160,7 +1102,7 @@ export default function PosBillingPage() {
       const existingDraft = activeDraftId ? draftedBills.find((d) => d.id === activeDraftId) : null;
       const billNumber =
         existingDraft?.billNumber ||
-        `DRAFT-${getDateDdmmyyyyPrefix(billingDate)}-${draftedBills.length + 1}`;
+        `DRAFT-${formatBillNumberYymmddhhmmss(billingDate)}`;
       const draftData = {
         billNumber,
         storeId: selectedStoreId,
@@ -1283,7 +1225,7 @@ export default function PosBillingPage() {
         now.getSeconds()
       );
 
-      const billNumber = await allocateSequentialBillNumber(dateStr);
+      const billNumber = await allocateTimestampBillNumber(dateStr);
 
       const isCredit = paymentMode === "Credit";
       const numReceived = isCredit ? creditCalculations.numReceived : financials.grandTotal;
@@ -1879,7 +1821,7 @@ export default function PosBillingPage() {
                 Next Bill No:
               </span>
               <span className="font-semibold text-slate-800">
-                #{generateNumericBillNumber(billingDate)}
+                <LiveBillNumberPreview billingDate={billingDate} />
               </span>
             </div>
           </div>
@@ -2284,7 +2226,7 @@ export default function PosBillingPage() {
                   </div>
                   <div className="flex items-center gap-1.5">
                     <span className="font-mono text-[10px] bg-white px-2 py-0.5 rounded border border-rose-200 text-slate-700 shadow-2xs font-medium">
-                      Bill ID: <span className="text-slate-900 font-bold">#{generateNumericBillNumber(billingDate)}</span>
+                      Bill ID: <span className="text-slate-900 font-bold"><LiveBillNumberPreview billingDate={billingDate} /></span>
                     </span>
                     <span
                       className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border ${

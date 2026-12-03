@@ -5,6 +5,7 @@ import { doc, onSnapshot } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { useToast } from "@/components/ToastProvider";
 import { ThermalBillSettings, defaultThermalBillSettings } from "@/types/settings";
+import { formatDateDDMMYYYY } from "@/lib/dateUtils";
 
 export type PrinterConnectionType = "usb" | "bluetooth";
 export type PaperSize = "3inch" | "2inch"; // 3inch = 80mm, 2inch = 58mm
@@ -449,10 +450,10 @@ function buildEscPosBuffer(
   push(0x1b, 0x61, 0x00); // Left align
   pushLine(`Bill #: ${data.orderNumber}`);
   if (billConfig.showDateAndTime) {
-    pushLine(`Date  : ${data.dateStr}  ${data.timeStr}`);
+    pushLine(`Date  : ${formatDateDDMMYYYY(data.dateStr)}  ${data.timeStr}`);
   }
   if (data.deliveryDate && data.deliveryDate !== data.dateStr) {
-    pushLine(`Deliv : ${data.deliveryDate} ${data.deliveryTime || ""}`.trim());
+    pushLine(`Deliv : ${formatDateDDMMYYYY(data.deliveryDate)} ${data.deliveryTime || ""}`.trim());
   }
   if (billConfig.showCashierName) {
     pushLine(`Counter: Main POS Register`);
@@ -1149,13 +1150,13 @@ export function PrinterProvider({ children }: { children: React.ReactNode }) {
                   <strong>Bill #:</strong> {activeReceipt.orderNumber}
                 </td>
                 <td style={{ textAlign: "right" }}>
-                  {activeReceipt.dateStr} {activeReceipt.timeStr}
+                  {formatDateDDMMYYYY(activeReceipt.dateStr)} {activeReceipt.timeStr}
                 </td>
               </tr>
               {activeReceipt.deliveryDate && activeReceipt.deliveryDate !== activeReceipt.dateStr && (
                 <tr>
                   <td colSpan={2} style={{ textAlign: "left" }}>
-                    <strong>Delivery:</strong> {activeReceipt.deliveryDate} {activeReceipt.deliveryTime || ""}
+                    <strong>Delivery:</strong> {formatDateDDMMYYYY(activeReceipt.deliveryDate)} {activeReceipt.deliveryTime || ""}
                   </td>
                 </tr>
               )}

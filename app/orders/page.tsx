@@ -25,6 +25,7 @@ import CustomDatePicker from "@/components/CustomDatePicker";
 import CustomTimePicker from "@/components/CustomTimePicker";
 import { A4InvoiceSettings, defaultA4InvoiceSettings } from "@/types/settings";
 import { getOptimizedImageUrl } from "@/lib/imageUtils";
+import { formatDateDDMMYYYY } from "@/lib/dateUtils";
 import * as XLSX from "xlsx";
 import {
   Plus,
@@ -1679,9 +1680,9 @@ export default function OrdersPage() {
         return {
           "S.No": index + 1,
           "Order No": o.orderNumber || "",
-          "Booking Date": createdDateStr,
+          "Booking Date": formatDateDDMMYYYY(createdDateStr),
           "Booking Time": createdTimeStr,
-          "Delivery Date": o.deliveryDate || "",
+          "Delivery Date": formatDateDDMMYYYY(o.deliveryDate) || "",
           "Delivery Time": o.deliveryTime || "",
           "Store Name": o.storeName || "",
           "Customer Name": o.customerName || "",
@@ -1717,7 +1718,7 @@ export default function OrdersPage() {
           itemRows.push({
             "S.No": itemIdx++,
             "Order No": o.orderNumber || "",
-            "Delivery Date": o.deliveryDate || "",
+            "Delivery Date": formatDateDDMMYYYY(o.deliveryDate) || "",
             "Customer Name": o.customerName || "",
             "Customer Phone": o.customerPhone || "",
             "Store Name": o.storeName || "",
@@ -1816,8 +1817,8 @@ export default function OrdersPage() {
       const orderHeaderData = [
         { Field: "Business Name", Value: businessProfile.tradeName || "Ravi Sweets" },
         { Field: "Order Number", Value: order.orderNumber || "" },
-        { Field: "Booking Date & Time", Value: `${createdDateStr} ${createdTimeStr}`.trim() },
-        { Field: "Delivery Date", Value: order.deliveryDate || "" },
+        { Field: "Booking Date & Time", Value: `${formatDateDDMMYYYY(createdDateStr)} ${createdTimeStr}`.trim() },
+        { Field: "Delivery Date", Value: formatDateDDMMYYYY(order.deliveryDate) || "" },
         { Field: "Delivery Time", Value: order.deliveryTime || "" },
         { Field: "Store", Value: order.storeName || "" },
         { Field: "Customer Name", Value: order.customerName || "" },
@@ -2281,7 +2282,7 @@ export default function OrdersPage() {
 
                     {/* Delivery Date & Time */}
                     <td className="px-3.5 py-2 text-slate-800 font-mono text-[11px]">
-                      <div>{o.deliveryDate}</div>
+                      <div>{formatDateDDMMYYYY(o.deliveryDate)}</div>
                       <div className="text-[10px] text-slate-400">{o.deliveryTime}</div>
                     </td>
 
@@ -3880,7 +3881,7 @@ export default function OrdersPage() {
                           hour: "2-digit",
                           minute: "2-digit",
                         })}`
-                      : `Delivery on ${viewingOrder.deliveryDate}`}
+                      : `Delivery on ${formatDateDDMMYYYY(viewingOrder.deliveryDate)}`}
                   </p>
                 </div>
               </div>
@@ -3946,7 +3947,7 @@ export default function OrdersPage() {
                   </div>
                   <div className="text-[11px] font-mono text-slate-700 flex items-center gap-1">
                     <Calendar size={11} className="text-slate-400" />
-                    <span>Date: {viewingOrder.deliveryDate}</span>
+                    <span>Date: {formatDateDDMMYYYY(viewingOrder.deliveryDate)}</span>
                   </div>
                   <div className="text-[11px] font-mono text-slate-700 flex items-center gap-1">
                     <Clock size={11} className="text-slate-400" />
@@ -4853,12 +4854,12 @@ export default function OrdersPage() {
                     </div>
                     <div>
                       <span className="text-slate-500">Invoice Date: </span>
-                      <span className="text-slate-900">{invoiceCreatedDate}</span>
+                      <span className="text-slate-900">{formatDateDDMMYYYY(invoiceCreatedDate)}</span>
                     </div>
                     <div>
                       <span className="text-slate-500">Delivery Date & Time: </span>
                       <span className="text-slate-900">
-                        {a4InvoiceOrder.deliveryDate || invoiceCreatedDate} • {a4InvoiceOrder.deliveryTime || "11:00 AM"}
+                        {formatDateDDMMYYYY(a4InvoiceOrder.deliveryDate || invoiceCreatedDate)} • {a4InvoiceOrder.deliveryTime || "11:00 AM"}
                       </span>
                     </div>
                     <div>

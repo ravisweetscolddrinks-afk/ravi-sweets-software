@@ -12,6 +12,7 @@ import {
   serverTimestamp,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
+import { formatDateDDMMYYYY } from "@/lib/dateUtils";
 import { usePrinter } from "@/context/PrinterContext";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/components/ToastProvider";
@@ -940,7 +941,8 @@ export default function WalkInSalesPage() {
       // Sheet 1: Sales Bills Summary
       const summaryRows = filteredSales.map((sale, index) => {
         const tax = getSaleTaxSummary(sale);
-        const dateStr = sale.deliveryDate || (sale.createdAt?.toDate ? sale.createdAt.toDate().toISOString().split("T")[0] : "");
+        const rawDateStr = sale.deliveryDate || (sale.createdAt?.toDate ? sale.createdAt.toDate().toISOString().split("T")[0] : "");
+        const dateStr = formatDateDDMMYYYY(rawDateStr);
         const timeStr = sale.deliveryTime || (sale.createdAt?.toDate ? sale.createdAt.toDate().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }) : "");
         const itemsOverview = sale.items?.map((i) => `${i.name} (${i.quantity} ${i.unit})`).join(", ") || "";
         const totalQty = sale.items?.reduce((sum, i) => sum + (Number(i.quantity) || 0), 0) || 0;
@@ -997,7 +999,9 @@ export default function WalkInSalesPage() {
       const itemRows: any[] = [];
       let itemIdx = 1;
       filteredSales.forEach((sale) => {
-        const dateStr = sale.deliveryDate || (sale.createdAt?.toDate ? sale.createdAt.toDate().toISOString().split("T")[0] : "");
+        const dateStr = formatDateDDMMYYYY(
+          sale.deliveryDate || (sale.createdAt?.toDate ? sale.createdAt.toDate().toISOString().split("T")[0] : "")
+        );
         sale.items?.forEach((item) => {
           itemRows.push({
             "S.No": itemIdx++,
@@ -1029,6 +1033,9 @@ export default function WalkInSalesPage() {
         { wch: 16 }, // Total Items Count
         { wch: 14 }, // Total Quantity
         { wch: 40 }, // Items Details
+        { wch: 16 }, // Sweets Subtotal
+        { wch: 32 }, // Attachments Details
+        { wch: 18 }, // Attachments Total
         { wch: 14 }, // Subtotal
         { wch: 14 }, // Discount
         { wch: 16 }, // Taxable Value
@@ -1037,6 +1044,8 @@ export default function WalkInSalesPage() {
         { wch: 14 }, // Total GST
         { wch: 12 }, // Round Off
         { wch: 16 }, // Grand Total
+        { wch: 14 }, // Paid Amount
+        { wch: 14 }, // Balance Due
         { wch: 14 }, // Payment Mode
         { wch: 12 }, // Cash
         { wch: 12 }, // UPI
@@ -1066,8 +1075,9 @@ export default function WalkInSalesPage() {
       const attachmentRows: any[] = [];
       let attIdx = 1;
       filteredSales.forEach((sale) => {
-        const dateStr =
-          sale.deliveryDate || (sale.createdAt?.toDate ? sale.createdAt.toDate().toISOString().split("T")[0] : "");
+        const dateStr = formatDateDDMMYYYY(
+          sale.deliveryDate || (sale.createdAt?.toDate ? sale.createdAt.toDate().toISOString().split("T")[0] : "")
+        );
         sale.additionalAttachments?.forEach((att) => {
           attachmentRows.push({
             "S.No": attIdx++,
@@ -1119,7 +1129,9 @@ export default function WalkInSalesPage() {
   const handleExportSingleBillExcel = (sale: WalkInSaleRecord) => {
     try {
       const tax = getSaleTaxSummary(sale);
-      const dateStr = sale.deliveryDate || (sale.createdAt?.toDate ? sale.createdAt.toDate().toISOString().split("T")[0] : "");
+      const dateStr = formatDateDDMMYYYY(
+        sale.deliveryDate || (sale.createdAt?.toDate ? sale.createdAt.toDate().toISOString().split("T")[0] : "")
+      );
       const timeStr = sale.deliveryTime || (sale.createdAt?.toDate ? sale.createdAt.toDate().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }) : "");
 
       const billHeaderData = [
@@ -1570,7 +1582,7 @@ export default function WalkInSalesPage() {
 
                       {/* Date & Time */}
                       <td className="py-2.5 px-3 font-mono text-slate-600 text-[11px]">
-                        <div>{sale.deliveryDate}</div>
+                        <div>{formatDateDDMMYYYY(sale.deliveryDate)}</div>
                         <div className="text-[10px] text-slate-400">{sale.deliveryTime}</div>
                       </td>
 
@@ -1740,7 +1752,7 @@ export default function WalkInSalesPage() {
                     Counter Bill Details #{viewingSale.billNumber || viewingSale.orderNumber}
                   </h2>
                   <p className="text-[11px] text-slate-500 font-mono">
-                    {viewingSale.storeName} • {viewingSale.deliveryDate} {viewingSale.deliveryTime}
+                    {viewingSale.storeName} • {formatDateDDMMYYYY(viewingSale.deliveryDate)} {viewingSale.deliveryTime}
                   </p>
                 </div>
               </div>
@@ -1982,7 +1994,7 @@ export default function WalkInSalesPage() {
                           )}
                         </div>
                         <div className="text-right text-[10px] font-mono text-slate-500">
-                          {inst.date ? new Date(inst.date).toLocaleDateString() : ""}
+                          {inst.date ? formatDateDDMMYYYY(inst.date.split("T")[0]) : ""}
                         </div>
                       </div>
                     ))}
@@ -2140,7 +2152,7 @@ export default function WalkInSalesPage() {
                   </h3>
                 </div>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  {editingSale.storeName} • {editingSale.deliveryDate} {editingSale.deliveryTime}
+                  {editingSale.storeName} • {formatDateDDMMYYYY(editingSale.deliveryDate)} {editingSale.deliveryTime}
                 </p>
               </div>
               <button

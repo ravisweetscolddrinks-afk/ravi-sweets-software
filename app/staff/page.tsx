@@ -98,6 +98,7 @@ export const AVAILABLE_MENUS: MenuItemOption[] = [
   { id: "/walk-in-sales", name: "Walk In Sales", category: "Sales & POS" },
   { id: "/orders", name: "Orders", category: "Sales & POS" },
   { id: "/quotations", name: "Quotations", category: "Sales & POS" },
+  { id: "/custom-payments", name: "Custom Payments", category: "Sales & POS" },
 
   // Portals
   { id: "/manufacturing-portal", name: "Manufacturing Portal", category: "Portals" },
