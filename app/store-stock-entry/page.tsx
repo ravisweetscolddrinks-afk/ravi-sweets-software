@@ -15,6 +15,7 @@ import {
 import { db } from "@/lib/firebase";
 import { useToast } from "@/components/ToastProvider";
 import { getOptimizedImageUrl } from "@/lib/imageUtils";
+import { formatDateDDMMYYYY } from "@/lib/dateUtils";
 import {
   ArrowDownToLine,
   Store,
@@ -27,7 +28,6 @@ import {
   Scale,
   CheckCircle2,
   X,
-  Pencil,
   Check,
   Barcode,
   Calendar,
@@ -162,22 +162,14 @@ export default function StoreStockAnalysisPage() {
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
 
-  // Today's editing state (both individual inline & Bulk Edit All)
+  // Today's editing state (both direct per-item & Bulk Edit All)
   const [isBulkEditToday, setIsBulkEditToday] = useState<boolean>(false);
-  const [inlineEditProductId, setInlineEditProductId] = useState<string | null>(null);
   const [rowDrafts, setRowDrafts] = useState<Record<string, RowDraft>>({});
   const [globalBulkMode, setGlobalBulkMode] = useState<StockActionMode>("increase");
   const [globalBulkUnit, setGlobalBulkUnit] = useState<InputUnit>("Tray");
   const [applyAllQtyInput, setApplyAllQtyInput] = useState<string>("");
   const [savingProductId, setSavingProductId] = useState<string | null>(null);
   const [isSavingAll, setIsSavingAll] = useState<boolean>(false);
-
-  // Quick "+" Modal State (for individual cell `+` click)
-  const [plusModalProduct, setPlusModalProduct] = useState<ProductItem | null>(null);
-  const [plusMode, setPlusMode] = useState<StockActionMode>("increase");
-  const [plusUnit, setPlusUnit] = useState<InputUnit>("Tray");
-  const [plusQuantity, setPlusQuantity] = useState<string>("");
-  const [isSubmittingModal, setIsSubmittingModal] = useState<boolean>(false);
 
   // Horizontal scroll refs to scroll automatically to Today column
   const tableScrollRef = useRef<HTMLDivElement>(null);
@@ -628,6 +620,55 @@ export default function StoreStockAnalysisPage() {
     [globalBulkMode, globalBulkUnit]
   );
 
+  const handleStepRowQty = useCallback(
+    (productId: string, action: "increase" | "decrease") => {
+      setRowDrafts((prev) => {
+        const current = prev[productId] || {
+          mode: globalBulkMode,
+          quantity: "",
+          unit: globalBulkUnit || "Tray",
+        };
+        const base = current.quantity === "" ? 0 : Number(current.quantity) || 0;
+
+        if (current.mode === "set") {
+          const delta = action === "increase" ? 1 : -1;
+          const nextVal = Math.max(0, Number((base + delta).toFixed(2)));
+          return {
+            ...prev,
+            [productId]: {
+              ...current,
+              mode: "set",
+              quantity: String(nextVal),
+            },
+          };
+        }
+
+        // In increment/decrement flow: Plus increments (+1, +2...), Minus switches to Decrement from 1 (-1, -2...)
+        if (current.mode !== action) {
+          return {
+            ...prev,
+            [productId]: {
+              ...current,
+              mode: action,
+              quantity: "1",
+            },
+          };
+        }
+
+        const nextVal = Number((base + 1).toFixed(2));
+        return {
+          ...prev,
+          [productId]: {
+            ...current,
+            mode: action,
+            quantity: String(nextVal),
+          },
+        };
+      });
+    },
+    [globalBulkMode, globalBulkUnit]
+  );
+
   // Save single inline row
   const handleSaveInlineRow = async (product: ProductItem) => {
     const draft = getDraftForRow(product.id);
@@ -640,16 +681,11 @@ export default function StoreStockAnalysisPage() {
     setSavingProductId(product.id);
     try {
       const res = await persistSingleTodayStock(product, draft.mode, numQty, draft.unit);
-      setRowDrafts((prev) => ({
-        ...prev,
-        [product.id]: {
-          ...draft,
-          quantity: "",
-        },
-      }));
-      if (inlineEditProductId === product.id) {
-        setInlineEditProductId(null);
-      }
+      setRowDrafts((prev) => {
+        const next = { ...prev };
+        delete next[product.id];
+        return next;
+      });
       const actionLabel = draft.mode === "increase" ? "Added" : draft.mode === "decrease" ? "Deducted" : "Set";
       showToast(
         `✓ ${product.name}: ${actionLabel} ${numQty} ${draft.unit} • Stock now: ${res?.nextNativeQty} ${product.unit} (~${res?.nextKg} KG)`,
@@ -662,12 +698,11 @@ export default function StoreStockAnalysisPage() {
     }
   };
 
-  // Toggle Bulk Edit All from Today's Column Header "+"
+  // Toggle Bulk Edit All from Today's Column Header
   const handleToggleBulkEditAll = () => {
     if (!isBulkEditToday) {
       setGlobalBulkMode("increase");
       setGlobalBulkUnit("Tray");
-      setInlineEditProductId(null);
       setApplyAllQtyInput("");
       setIsBulkEditToday(true);
       setTimeout(() => scrollToTodayColumn("smooth"), 60);
@@ -743,6 +778,39 @@ export default function StoreStockAnalysisPage() {
         return next;
       });
     }
+  };
+
+  const handleStepBulkQty = (action: "increase" | "decrease") => {
+    const base = applyAllQtyInput === "" ? 0 : Number(applyAllQtyInput) || 0;
+
+    if (globalBulkMode === "set") {
+      const delta = action === "increase" ? 1 : -1;
+      const nextVal = Math.max(0, Number((base + delta).toFixed(2)));
+      handleBulkQtyInputChange(String(nextVal));
+      return;
+    }
+
+    const nextMode: StockActionMode = action;
+    const nextQtyStr = globalBulkMode !== action ? "1" : String(Number((base + 1).toFixed(2)));
+
+    setGlobalBulkMode(nextMode);
+    setApplyAllQtyInput(nextQtyStr);
+    setRowDrafts((prev) => {
+      const next = { ...prev };
+      stockRows.forEach(({ product }) => {
+        const cur = next[product.id] || {
+          mode: nextMode,
+          quantity: nextQtyStr,
+          unit: globalBulkUnit || "Tray",
+        };
+        next[product.id] = {
+          ...cur,
+          mode: nextMode,
+          quantity: nextQtyStr,
+        };
+      });
+      return next;
+    });
   };
 
   // Quick 1-click preset to set ALL products to 0 Tray (user just clicks Save All)
@@ -872,40 +940,6 @@ export default function StoreStockAnalysisPage() {
     }
   };
 
-  // Open individual "+" Modal (Tray selected by default!)
-  const handleOpenPlusModal = (product: ProductItem, initialMode: StockActionMode = "increase") => {
-    setPlusModalProduct(product);
-    setPlusMode(initialMode);
-    setPlusUnit("Tray"); // Always defaults to Tray as requested
-    setPlusQuantity("");
-  };
-
-  const handleSubmitPlusModal = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!plusModalProduct || !selectedStoreId) return;
-
-    const numQty = Number(plusQuantity);
-    if (plusQuantity === "" || isNaN(numQty) || (plusMode === "set" ? numQty < 0 : numQty <= 0)) {
-      showToast("Please enter a valid quantity", "error");
-      return;
-    }
-
-    setIsSubmittingModal(true);
-    try {
-      const res = await persistSingleTodayStock(plusModalProduct, plusMode, numQty, plusUnit);
-      const actionText = plusMode === "increase" ? "Added" : plusMode === "decrease" ? "Decreased" : "Set";
-      showToast(
-        `✓ ${plusModalProduct.name}: ${actionText} ${numQty} ${plusUnit} • Stock now: ${res?.nextNativeQty} ${plusModalProduct.unit} (~${res?.nextKg} KG)`,
-        "success"
-      );
-      setPlusModalProduct(null);
-    } catch (err: any) {
-      showToast("Failed to update stock: " + err.message, "error");
-    } finally {
-      setIsSubmittingModal(false);
-    }
-  };
-
   const handleJumpToToday = () => {
     const now = new Date();
     setSelectedYear(now.getFullYear());
@@ -953,7 +987,7 @@ export default function StoreStockAnalysisPage() {
             </span>
           </div>
           <p className="text-xs mt-1" style={{ color: "var(--color-text-muted)" }}>
-            Monthly store stock tracker • Only today&apos;s date ({todayStr}) is active for Tray/KG/Piece entry &amp; editing
+            Monthly store stock tracker • Only today&apos;s date ({formatDateDDMMYYYY(todayStr)}) is active for direct Tray/KG/Piece entry &amp; editing
           </p>
         </div>
 
@@ -983,7 +1017,6 @@ export default function StoreStockAnalysisPage() {
               onChange={(e) => {
                 setSelectedMonth(Number(e.target.value));
                 setIsBulkEditToday(false);
-                setInlineEditProductId(null);
               }}
               className="bg-transparent text-xs text-slate-800 font-medium focus:outline-none cursor-pointer"
               aria-label="Select Month"
@@ -1000,7 +1033,6 @@ export default function StoreStockAnalysisPage() {
               onChange={(e) => {
                 setSelectedYear(Number(e.target.value));
                 setIsBulkEditToday(false);
-                setInlineEditProductId(null);
               }}
               className="bg-transparent text-xs font-mono text-slate-800 font-semibold focus:outline-none cursor-pointer"
               aria-label="Select Year"
@@ -1081,89 +1113,114 @@ export default function StoreStockAnalysisPage() {
           </select>
         </div>
 
-        {/* Bulk Controls Toolbar when Bulk Edit All is Active on Today */}
-        {isViewingCurrentMonth && isBulkEditToday && (
+        {/* Bulk Controls Toolbar when Bulk Edit All is Active on Today (or when unsaved changes exist) */}
+        {isViewingCurrentMonth && (isBulkEditToday || bulkEnteredProducts.length > 0) && (
           <div className="flex flex-wrap items-center gap-2 bg-white border border-sky-200 rounded-xl px-3 py-1.5 shadow-xs animate-in fade-in duration-150">
-            <span className="text-[11px] font-mono font-semibold text-[#1d5f9f]">
-              For All Items:
-            </span>
+            {isBulkEditToday ? (
+              <>
+                <span className="text-[11px] font-mono font-semibold text-[#1d5f9f]">
+                  Edit All:
+                </span>
 
-            {/* Global Action Mode Switcher (Increase / Decrease / Set) */}
-            <div className="flex items-center border border-slate-200 rounded-lg p-0.5 bg-slate-50 text-[11px] font-medium">
-              <button
-                type="button"
-                onClick={() => handleSetAllRowsMode("increase")}
-                className={`px-2 py-0.5 rounded-md flex items-center gap-1 cursor-pointer transition-colors ${
-                  globalBulkMode === "increase"
-                    ? "bg-emerald-600 text-white shadow-2xs"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                <Plus size={11} />
-                <span>Increase</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSetAllRowsMode("decrease")}
-                className={`px-2 py-0.5 rounded-md flex items-center gap-1 cursor-pointer transition-colors ${
-                  globalBulkMode === "decrease"
-                    ? "bg-rose-600 text-white shadow-2xs"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                <Minus size={11} />
-                <span>Decrease</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSetAllRowsMode("set")}
-                className={`px-2 py-0.5 rounded-md flex items-center gap-1 cursor-pointer transition-colors ${
-                  globalBulkMode === "set"
-                    ? "bg-[#348bdd] text-white shadow-2xs"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                <Equal size={11} />
-                <span>Set</span>
-              </button>
-            </div>
+                {/* Global Action Mode Switcher (Increase / Decrease / Set) */}
+                <div className="flex items-center border border-slate-200 rounded-lg p-0.5 bg-slate-50 text-[11px] font-medium">
+                  <button
+                    type="button"
+                    onClick={() => handleSetAllRowsMode("increase")}
+                    className={`px-2 py-0.5 rounded-md flex items-center gap-1 cursor-pointer transition-colors ${
+                      globalBulkMode === "increase"
+                        ? "bg-emerald-600 text-white shadow-2xs"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    <Plus size={11} />
+                    <span>Inc</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSetAllRowsMode("decrease")}
+                    className={`px-2 py-0.5 rounded-md flex items-center gap-1 cursor-pointer transition-colors ${
+                      globalBulkMode === "decrease"
+                        ? "bg-rose-600 text-white shadow-2xs"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    <Minus size={11} />
+                    <span>Dec</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSetAllRowsMode("set")}
+                    className={`px-2 py-0.5 rounded-md flex items-center gap-1 cursor-pointer transition-colors ${
+                      globalBulkMode === "set"
+                        ? "bg-[#348bdd] text-white shadow-2xs"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    <Equal size={11} />
+                    <span>Set</span>
+                  </button>
+                </div>
 
-            {/* Global Unit Selector */}
-            <select
-              value={globalBulkUnit}
-              onChange={(e) => handleSetAllRowsUnit(e.target.value as InputUnit)}
-              className="px-2 py-1 text-xs border border-slate-200 rounded-lg bg-white text-slate-700 font-medium focus:outline-none focus:ring-1 focus:ring-[#348bdd] cursor-pointer"
-              title="Set unit for all rows"
-            >
-              <option value="Tray">Tray (Default)</option>
-              <option value="KG">KG</option>
-              <option value="piece">piece</option>
-              <option value="litre">litre</option>
-            </select>
+                {/* Global Unit Selector */}
+                <select
+                  value={globalBulkUnit}
+                  onChange={(e) => handleSetAllRowsUnit(e.target.value as InputUnit)}
+                  className="px-2 py-1 text-xs border border-slate-200 rounded-lg bg-white text-slate-700 font-medium focus:outline-none focus:ring-1 focus:ring-[#348bdd] cursor-pointer"
+                  title="Set unit for all rows"
+                >
+                  <option value="Tray">Tray</option>
+                  <option value="KG">KG</option>
+                  <option value="piece">piece</option>
+                  <option value="litre">litre</option>
+                </select>
 
-            {/* Quick Auto-Fill Qty for All + 0 Tray Preset */}
-            <div className="flex items-center gap-1.5">
-              <input
-                type="number"
-                min="0"
-                step="any"
-                placeholder={`Qty for all (${globalBulkUnit})...`}
-                value={applyAllQtyInput}
-                onChange={(e) => handleBulkQtyInputChange(e.target.value)}
-                onWheel={(e) => e.currentTarget.blur()}
-                className="w-32 px-2.5 py-1 text-xs font-mono font-semibold border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-1 focus:ring-[#348bdd]"
-              />
-              <button
-                type="button"
-                onClick={handleSetAllZeroTrayPreset}
-                className="px-2 py-1 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-[11px] font-mono font-semibold text-rose-700 cursor-pointer"
-                title="Set all items to 0 Tray (click Save All to apply)"
-              >
-                0 Tray All
-              </button>
-            </div>
+                {/* Bulk Minus / Qty / Plus Stepper + 0 Tray Preset */}
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => handleStepBulkQty("decrease")}
+                    className="w-7 h-7 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 flex items-center justify-center cursor-pointer"
+                    title="Decrement stock for all items (starts from 1 in Dec mode)"
+                  >
+                    <Minus size={12} className="stroke-[2.5]" />
+                  </button>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    placeholder={`Qty (${globalBulkUnit})`}
+                    value={applyAllQtyInput}
+                    onChange={(e) => handleBulkQtyInputChange(e.target.value)}
+                    onWheel={(e) => e.currentTarget.blur()}
+                    className="w-24 px-2 py-1 text-xs font-mono font-semibold border border-slate-300 rounded-lg bg-white text-center focus:outline-none focus:ring-1 focus:ring-[#348bdd]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleStepBulkQty("increase")}
+                    className="w-7 h-7 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 flex items-center justify-center cursor-pointer"
+                    title="Increment stock for all items (starts from 1 in Inc mode)"
+                  >
+                    <Plus size={12} className="stroke-[2.5]" />
+                  </button>
 
-            {/* Save All Button */}
+                  <button
+                    type="button"
+                    onClick={handleSetAllZeroTrayPreset}
+                    className="ml-1 px-2 py-1 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-[11px] font-mono font-semibold text-rose-700 cursor-pointer"
+                    title="Set all items to 0 Tray (click Check/Save All to confirm)"
+                  >
+                    0 Tray All
+                  </button>
+                </div>
+              </>
+            ) : (
+              <span className="text-[11px] font-mono font-semibold text-[#1d5f9f]">
+                Changed Items: {bulkEnteredProducts.length}
+              </span>
+            )}
+
+            {/* Save All Check Button (Enabled when anything changed) */}
             <button
               type="button"
               disabled={isSavingAll || bulkEnteredProducts.length === 0}
@@ -1177,7 +1234,7 @@ export default function StoreStockAnalysisPage() {
                 </>
               ) : (
                 <>
-                  <CheckCircle2 size={13} />
+                  <Check size={13} className="stroke-[2.5]" />
                   <span>Save All ({bulkEnteredProducts.length})</span>
                 </>
               )}
@@ -1185,9 +1242,13 @@ export default function StoreStockAnalysisPage() {
 
             <button
               type="button"
-              onClick={() => setIsBulkEditToday(false)}
+              onClick={() => {
+                setIsBulkEditToday(false);
+                setApplyAllQtyInput("");
+                setRowDrafts({});
+              }}
               className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
-              title="Close bulk edit mode"
+              title="Reset / Close bulk edit"
             >
               <X size={14} />
             </button>
@@ -1246,13 +1307,7 @@ export default function StoreStockAnalysisPage() {
 
                   {/* Date Columns Headers (1 .. daysInMonth) */}
                   {monthDays.map((dayInfo) => {
-                    const isTodayColExpanded =
-                      dayInfo.isToday && (isBulkEditToday || inlineEditProductId !== null);
-                    const colWidth = dayInfo.isToday
-                      ? isTodayColExpanded
-                        ? 275
-                        : 185
-                      : 118;
+                    const colWidth = dayInfo.isToday ? 305 : 118;
 
                     return (
                       <th
@@ -1331,11 +1386,20 @@ export default function StoreStockAnalysisPage() {
                     product.unit.toLowerCase() === "piece" ||
                     product.unit.toLowerCase().includes("litre") ||
                     product.unit.toLowerCase() === "ltr";
-                  const isRowInlineEditing = isBulkEditToday || inlineEditProductId === product.id;
                   const draft = getDraftForRow(product.id);
-                  const draftQtyNum = Number(draft.quantity) || 0;
+                  const draftQtyNum = Number(draft.quantity);
+                  const hasValidChange =
+                    draft.quantity !== "" &&
+                    !isNaN(draftQtyNum) &&
+                    (draft.mode === "set" ? draftQtyNum >= 0 : draftQtyNum > 0);
                   const draftKgPreview =
-                    draftQtyNum > 0 ? convertInputToKg(product, draftQtyNum, draft.unit) : 0;
+                    hasValidChange ? convertInputToKg(product, draftQtyNum, draft.unit) : 0;
+                  const resultPreview = hasValidChange
+                    ? computeResultingStock(product, currentQty, draft.mode, draftQtyNum, draft.unit)
+                    : null;
+                  const resultTrays = resultPreview
+                    ? getTrayCount(product, resultPreview.nextNativeQty, resultPreview.nextKg)
+                    : 0;
 
                   return (
                     <tr key={`${product.id}_${idx}`} className="group hover:bg-slate-50/60">
@@ -1439,11 +1503,15 @@ export default function StoreStockAnalysisPage() {
                           );
                         }
 
-                        // ENABLED TODAY CELL
+                        // ENABLED TODAY CELL (Direct Plus / Qty / Minus + Set + Unit + Check Save)
                         return (
                           <td
                             key={dayInfo.dateStr}
-                            className="border-x-2 border-[#348bdd]/30 bg-sky-50/20 px-2.5 py-2 align-middle"
+                            className={`border-x-2 px-2.5 py-2 align-middle transition-colors ${
+                              hasValidChange
+                                ? "border-[#348bdd]/60 bg-sky-50/60"
+                                : "border-[#348bdd]/30 bg-sky-50/20"
+                            }`}
                           >
                             <div className="flex flex-col gap-1.5">
                               {/* Big Bold Tray Count + Smaller Single KG Count */}
@@ -1490,154 +1558,143 @@ export default function StoreStockAnalysisPage() {
                                 )}
                               </div>
 
-                              {isRowInlineEditing ? (
-                                /* Inline Edit Controls (Single Product Edit OR Bulk Edit All) */
-                                <div className="space-y-1.5 pt-1 border-t border-sky-200/70">
-                                  {/* Increase / Decrease / Set Mode Switcher */}
-                                  <div className="grid grid-cols-3 gap-1 text-[10px] font-mono">
-                                    <button
-                                      type="button"
-                                      onClick={() => updateRowDraft(product.id, { mode: "increase" })}
-                                      className={`py-0.5 rounded border font-semibold flex items-center justify-center gap-0.5 cursor-pointer transition-colors ${
-                                        draft.mode === "increase"
-                                          ? "bg-emerald-600 text-white border-emerald-600"
-                                          : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
-                                      }`}
-                                      title="Increase stock (+)"
-                                    >
-                                      <Plus size={10} />
-                                      <span>Inc</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => updateRowDraft(product.id, { mode: "decrease" })}
-                                      className={`py-0.5 rounded border font-semibold flex items-center justify-center gap-0.5 cursor-pointer transition-colors ${
-                                        draft.mode === "decrease"
-                                          ? "bg-rose-600 text-white border-rose-600"
-                                          : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
-                                      }`}
-                                      title="Decrease stock (-)"
-                                    >
-                                      <Minus size={10} />
-                                      <span>Dec</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => updateRowDraft(product.id, { mode: "set" })}
-                                      className={`py-0.5 rounded border font-semibold flex items-center justify-center gap-0.5 cursor-pointer transition-colors ${
-                                        draft.mode === "set"
-                                          ? "bg-[#348bdd] text-white border-[#348bdd]"
-                                          : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
-                                      }`}
-                                      title="Set exact stock (=)"
-                                    >
-                                      <Equal size={10} />
-                                      <span>Set</span>
-                                    </button>
-                                  </div>
-
-                                  {/* Input + Unit Dropdown (Tray Default) + Individual Save */}
-                                  <div className="flex items-center gap-1">
-                                    <input
-                                      type="number"
-                                      step="any"
-                                      min="0"
-                                      placeholder="Qty"
-                                      value={draft.quantity}
-                                      onWheel={(e) => e.currentTarget.blur()}
-                                      onChange={(e) =>
-                                        updateRowDraft(product.id, { quantity: e.target.value })
-                                      }
-                                      onKeyDown={(e) => {
-                                        if (e.key === "Enter") {
-                                          e.preventDefault();
-                                          handleSaveInlineRow(product);
-                                        }
-                                      }}
-                                      className="w-16 px-1.5 py-1 text-xs font-mono font-semibold border border-slate-300 rounded bg-white text-slate-900 focus:outline-none focus:ring-1 focus:ring-[#348bdd] text-center"
-                                    />
-
-                                    <select
-                                      value={draft.unit}
-                                      onChange={(e) =>
-                                        updateRowDraft(product.id, { unit: e.target.value as InputUnit })
-                                      }
-                                      className="flex-1 min-w-[58px] px-1 py-1 text-[11px] border border-slate-300 rounded bg-white text-slate-800 font-medium focus:outline-none focus:ring-1 focus:ring-[#348bdd] cursor-pointer"
-                                    >
-                                      <option value="Tray">Tray</option>
-                                      <option value="KG">KG</option>
-                                      <option value="piece">piece</option>
-                                      <option value="litre">litre</option>
-                                    </select>
-
-                                    <button
-                                      type="button"
-                                      disabled={
-                                        savingProductId === product.id ||
-                                        draft.quantity === "" ||
-                                        Number(draft.quantity) < 0 ||
-                                        (draft.mode !== "set" && Number(draft.quantity) <= 0)
-                                      }
-                                      onClick={() => handleSaveInlineRow(product)}
-                                      className="p-1.5 rounded bg-[#348bdd] hover:bg-[#2b7bc4] text-white cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
-                                      title="Save this item"
-                                    >
-                                      {savingProductId === product.id ? (
-                                        <Loader2 size={12} className="animate-spin" />
-                                      ) : (
-                                        <Check size={12} className="stroke-[2.5]" />
-                                      )}
-                                    </button>
-
-                                    {!isBulkEditToday && (
-                                      <button
-                                        type="button"
-                                        onClick={() => setInlineEditProductId(null)}
-                                        className="p-1.5 rounded border border-slate-200 bg-white hover:bg-slate-100 text-slate-500 cursor-pointer shrink-0"
-                                        title="Cancel edit"
-                                      >
-                                        <X size={11} />
-                                      </button>
-                                    )}
-                                  </div>
-
-                                  {draftKgPreview > 0 && (
-                                    <div className="text-[9px] font-mono text-[#348bdd] text-right">
-                                      = {draftKgPreview} KG
-                                    </div>
-                                  )}
-                                </div>
-                              ) : (
-                                /* Default Today Cell Buttons: '+' (Add Modal) & 'Edit' (Inline Edit) */
-                                <div className="flex items-center gap-1.5 pt-0.5">
+                              {/* Direct Controls: Inc / Dec / Set + Plus / Qty / Minus + Unit + Check */}
+                              <div className="space-y-1.5 pt-1 border-t border-sky-200/70">
+                                {/* Mode Selector: Increase / Decrease / Set */}
+                                <div className="grid grid-cols-3 gap-1 text-[10px] font-mono">
                                   <button
                                     type="button"
-                                    onClick={() => handleOpenPlusModal(product, "increase")}
-                                    className="flex-1 py-1 px-2 rounded-lg bg-[#348bdd] hover:bg-[#2b7bc4] text-white text-[11px] font-medium flex items-center justify-center gap-1 cursor-pointer shadow-2xs transition-colors"
-                                    title="Add / Adjust stock with Tray default"
+                                    onClick={() => updateRowDraft(product.id, { mode: "increase" })}
+                                    className={`py-0.5 rounded border font-semibold flex items-center justify-center gap-0.5 cursor-pointer transition-colors ${
+                                      draft.mode === "increase"
+                                        ? "bg-emerald-600 text-white border-emerald-600"
+                                        : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                                    }`}
+                                    title="Increase stock (+)"
                                   >
-                                    <Plus size={12} className="stroke-[2.5]" />
-                                    <span>Add</span>
+                                    <Plus size={10} />
+                                    <span>Inc</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => updateRowDraft(product.id, { mode: "decrease" })}
+                                    className={`py-0.5 rounded border font-semibold flex items-center justify-center gap-0.5 cursor-pointer transition-colors ${
+                                      draft.mode === "decrease"
+                                        ? "bg-rose-600 text-white border-rose-600"
+                                        : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                                    }`}
+                                    title="Decrease stock (-)"
+                                  >
+                                    <Minus size={10} />
+                                    <span>Dec</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => updateRowDraft(product.id, { mode: "set" })}
+                                    className={`py-0.5 rounded border font-semibold flex items-center justify-center gap-0.5 cursor-pointer transition-colors ${
+                                      draft.mode === "set"
+                                        ? "bg-[#348bdd] text-white border-[#348bdd]"
+                                        : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                                    }`}
+                                    title="Set exact stock (=)"
+                                  >
+                                    <Equal size={10} />
+                                    <span>Set</span>
+                                  </button>
+                                </div>
+
+                                {/* Minus / Quantity / Plus + Unit (Tray Default) + Check Button */}
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleStepRowQty(product.id, "decrease")}
+                                    className={`w-6 h-7 rounded border flex items-center justify-center cursor-pointer shrink-0 transition-colors ${
+                                      draft.mode === "decrease" && draft.quantity !== ""
+                                        ? "border-rose-600 bg-rose-600 text-white"
+                                        : "border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700"
+                                    }`}
+                                    title="Decrement stock (starts from 1)"
+                                  >
+                                    <Minus size={11} className="stroke-[2.5]" />
                                   </button>
 
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setInlineEditProductId(product.id);
-                                      updateRowDraft(product.id, {
-                                        mode: "increase",
-                                        unit: "Tray",
-                                        quantity: "",
-                                      });
+                                  <input
+                                    type="number"
+                                    step="any"
+                                    min="0"
+                                    placeholder="0"
+                                    value={draft.quantity}
+                                    onWheel={(e) => e.currentTarget.blur()}
+                                    onChange={(e) =>
+                                      updateRowDraft(product.id, { quantity: e.target.value })
+                                    }
+                                    onKeyDown={(e) => {
+                                      if (e.key === "Enter" && hasValidChange) {
+                                        e.preventDefault();
+                                        handleSaveInlineRow(product);
+                                      }
                                     }}
-                                    className="py-1 px-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-[11px] font-medium flex items-center justify-center gap-1 cursor-pointer shadow-2xs transition-colors"
-                                    title="Edit inline (+, -, or set)"
+                                    className="w-14 px-1 py-1 text-xs font-mono font-semibold border border-slate-300 rounded bg-white text-slate-900 focus:outline-none focus:ring-1 focus:ring-[#348bdd] text-center"
+                                  />
+
+                                  <button
+                                    type="button"
+                                    onClick={() => handleStepRowQty(product.id, "increase")}
+                                    className={`w-6 h-7 rounded border flex items-center justify-center cursor-pointer shrink-0 transition-colors ${
+                                      draft.mode === "increase" && draft.quantity !== ""
+                                        ? "border-emerald-600 bg-emerald-600 text-white"
+                                        : "border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700"
+                                    }`}
+                                    title="Increment stock (starts from 1)"
                                   >
-                                    <Pencil size={11} />
-                                    <span>Edit</span>
+                                    <Plus size={11} className="stroke-[2.5]" />
+                                  </button>
+
+                                  <select
+                                    value={draft.unit}
+                                    onChange={(e) =>
+                                      updateRowDraft(product.id, { unit: e.target.value as InputUnit })
+                                    }
+                                    className="flex-1 min-w-[54px] h-7 px-1 text-[11px] border border-slate-300 rounded bg-white text-slate-800 font-medium focus:outline-none focus:ring-1 focus:ring-[#348bdd] cursor-pointer"
+                                  >
+                                    <option value="Tray">Tray</option>
+                                    <option value="KG">KG</option>
+                                    <option value="piece">piece</option>
+                                    <option value="litre">litre</option>
+                                  </select>
+
+                                  <button
+                                    type="button"
+                                    disabled={savingProductId === product.id || !hasValidChange}
+                                    onClick={() => handleSaveInlineRow(product)}
+                                    className={`w-7 h-7 rounded flex items-center justify-center shrink-0 transition-all ${
+                                      hasValidChange
+                                        ? "bg-[#348bdd] hover:bg-[#2b7bc4] text-white shadow-2xs cursor-pointer"
+                                        : "bg-slate-200 text-slate-400 cursor-not-allowed"
+                                    }`}
+                                    title={
+                                      hasValidChange
+                                        ? "Save changes for this item"
+                                        : "Change quantity to enable save"
+                                    }
+                                  >
+                                    {savingProductId === product.id ? (
+                                      <Loader2 size={12} className="animate-spin" />
+                                    ) : (
+                                      <Check size={13} className="stroke-[2.5]" />
+                                    )}
                                   </button>
                                 </div>
-                              )}
+
+                                {hasValidChange && resultPreview && (
+                                  <div className="flex items-center justify-between text-[9px] font-mono text-[#1d5f9f] bg-blue-50/80 px-1.5 py-0.5 rounded border border-blue-200/60">
+                                    <span>Entry: {draftKgPreview} KG</span>
+                                    <span className="font-semibold">
+                                      New: {resultTrays} {resultTrays === 1 ? "Tray" : "Trays"} ({resultPreview.nextKg} KG)
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
                             </div>
                           </td>
                         );
@@ -1650,260 +1707,6 @@ export default function StoreStockAnalysisPage() {
           </div>
         )}
       </div>
-
-      {/* 4. Quick "+" Add / Adjust Modal (Default Unit: Tray) */}
-      {plusModalProduct && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-2xs p-4">
-          <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
-            {/* Header */}
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50/70">
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-blue-50 border border-blue-200 text-[#348bdd] flex items-center justify-center">
-                  <Boxes size={18} />
-                </div>
-                <div>
-                  <h2 className="text-sm font-semibold text-slate-900">
-                    {plusModalProduct.name}
-                  </h2>
-                  <p className="text-[11px] text-slate-500 font-mono">
-                    {currentStore?.name} • Date: {todayStr}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPlusModalProduct(null)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
-              >
-                <X size={16} />
-              </button>
-            </div>
-
-            <form onSubmit={handleSubmitPlusModal} className="p-5 space-y-4 text-xs">
-              {/* Current Available Stock Banner */}
-              <div className="p-3 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between">
-                <div>
-                  <div className="text-[10px] font-mono uppercase text-slate-400">
-                    Current Available Stock
-                  </div>
-                  <div className="font-semibold text-slate-900 text-sm font-mono mt-0.5">
-                    {inventoryMap.get(`${selectedStoreId}_${plusModalProduct.id}`)?.quantity || 0}{" "}
-                    {plusModalProduct.unit}
-                  </div>
-                </div>
-                <div className="text-right font-mono">
-                  <div className="text-xs font-bold text-[#348bdd]">
-                    ~
-                    {calculateKg(
-                      plusModalProduct,
-                      inventoryMap.get(`${selectedStoreId}_${plusModalProduct.id}`)?.quantity || 0
-                    )}{" "}
-                    KG
-                  </div>
-                  <div className="text-[10px] text-slate-400">
-                    1 Tray = {plusModalProduct.kgPerTray || 2.5} KG
-                  </div>
-                </div>
-              </div>
-
-              {/* Action Type: Increase / Decrease / Set */}
-              <div>
-                <label className="block text-[11px] font-mono font-medium text-slate-600 uppercase mb-1.5">
-                  Action
-                </label>
-                <div className="grid grid-cols-3 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setPlusMode("increase")}
-                    className={`py-2 px-2 rounded-xl border font-semibold flex items-center justify-center gap-1 cursor-pointer transition-all ${
-                      plusMode === "increase"
-                        ? "bg-emerald-50 border-emerald-400 text-emerald-800 ring-1 ring-emerald-300"
-                        : "bg-white border-slate-200 text-slate-600 hover:bg-slate-50"
-                    }`}
-                  >
-                    <Plus size={14} />
-                    <span>Increase</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPlusMode("decrease")}
-                    className={`py-2 px-2 rounded-xl border font-semibold flex items-center justify-center gap-1 cursor-pointer transition-all ${
-                      plusMode === "decrease"
-                        ? "bg-rose-50 border-rose-400 text-rose-800 ring-1 ring-rose-300"
-                        : "bg-white border-slate-200 text-slate-600 hover:bg-slate-50"
-                    }`}
-                  >
-                    <Minus size={14} />
-                    <span>Decrease</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPlusMode("set")}
-                    className={`py-2 px-2 rounded-xl border font-semibold flex items-center justify-center gap-1 cursor-pointer transition-all ${
-                      plusMode === "set"
-                        ? "bg-blue-50 border-[#348bdd] text-[#1d5f9f] ring-1 ring-blue-300"
-                        : "bg-white border-slate-200 text-slate-600 hover:bg-slate-50"
-                    }`}
-                  >
-                    <Equal size={14} />
-                    <span>Set Exact</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Unit Selection (Tray Default) & Quantity Input */}
-              <div className="grid grid-cols-3 gap-2.5">
-                <div className="col-span-1">
-                  <label className="block text-[11px] font-mono font-medium text-slate-600 uppercase mb-1">
-                    Unit
-                  </label>
-                  <select
-                    value={plusUnit}
-                    onChange={(e) => setPlusUnit(e.target.value as InputUnit)}
-                    className="w-full px-2.5 py-2 rounded-xl border border-slate-200 bg-white text-slate-900 font-semibold focus:outline-none focus:ring-1 focus:ring-[#348bdd] cursor-pointer"
-                  >
-                    <option value="Tray">Tray</option>
-                    <option value="KG">KG</option>
-                    <option value="piece">piece</option>
-                    <option value="litre">litre</option>
-                  </select>
-                </div>
-
-                <div className="col-span-2">
-                  <label className="block text-[11px] font-mono font-medium text-slate-600 uppercase mb-1">
-                    Quantity ({plusUnit})
-                  </label>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setPlusQuantity((prev) => String(Math.max(0, (Number(prev) || 0) - 1)))
-                      }
-                      className="w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center cursor-pointer shrink-0"
-                    >
-                      <Minus size={14} />
-                    </button>
-                    <input
-                      type="number"
-                      step="any"
-                      min="0"
-                      autoFocus
-                      required
-                      placeholder={`Enter ${plusUnit}...`}
-                      value={plusQuantity}
-                      onChange={(e) => setPlusQuantity(e.target.value)}
-                      onWheel={(e) => e.currentTarget.blur()}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-xl font-mono text-sm font-bold text-center text-slate-900 focus:outline-none focus:ring-1 focus:ring-[#348bdd]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setPlusQuantity((prev) => String((Number(prev) || 0) + 1))
-                      }
-                      className="w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center cursor-pointer shrink-0"
-                    >
-                      <Plus size={14} />
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {/* Quick Presets */}
-              <div className="flex items-center gap-1.5 justify-center">
-                {(plusMode === "set" ? [0, 1, 2, 3, 5, 10] : [1, 2, 3, 5, 10]).map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => setPlusQuantity(String(preset))}
-                    className={`px-2.5 py-1 rounded-lg border text-[11px] font-mono font-medium cursor-pointer transition-colors ${
-                      plusQuantity !== "" && Number(plusQuantity) === preset
-                        ? "bg-[#348bdd] text-white border-[#348bdd]"
-                        : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
-                    }`}
-                  >
-                    {preset} {plusUnit}
-                  </button>
-                ))}
-              </div>
-
-              {/* Resulting Stock Preview */}
-              {plusQuantity !== "" &&
-                Number(plusQuantity) >= 0 &&
-                (plusMode === "set" || Number(plusQuantity) > 0) && (() => {
-                  const cur =
-                    inventoryMap.get(`${selectedStoreId}_${plusModalProduct.id}`)?.quantity || 0;
-                  const res = computeResultingStock(
-                    plusModalProduct,
-                    cur,
-                    plusMode,
-                    Number(plusQuantity),
-                    plusUnit
-                  );
-                  const inKg = convertInputToKg(plusModalProduct, Number(plusQuantity), plusUnit);
-                  const nextTrays = getTrayCount(plusModalProduct, res.nextNativeQty, res.nextKg);
-                  return (
-                    <div className="p-3 rounded-xl border border-dashed border-[#348bdd]/40 bg-blue-50/50 space-y-1 text-xs font-mono">
-                      <div className="flex justify-between text-slate-600">
-                        <span>Entry Weight:</span>
-                        <span className="font-semibold text-slate-800">{inKg} KG</span>
-                      </div>
-                      <div className="flex justify-between text-[#1d5f9f] font-bold pt-1 border-t border-blue-200/60 items-baseline">
-                        <span>Updated Store Stock:</span>
-                        <span className="text-right">
-                          <span className="text-sm font-extrabold">
-                            {nextTrays} {nextTrays === 1 ? "Tray" : "Trays"}
-                          </span>{" "}
-                          <span className="text-[11px] font-normal text-slate-600">
-                            ({res.nextKg} KG)
-                          </span>
-                        </span>
-                      </div>
-                    </div>
-                  );
-                })()}
-
-              {/* Footer */}
-              <div className="pt-2 flex items-center justify-end gap-2 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setPlusModalProduct(null)}
-                  className="px-3.5 py-2 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 text-xs font-medium cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={
-                    isSubmittingModal ||
-                    plusQuantity === "" ||
-                    Number(plusQuantity) < 0 ||
-                    (plusMode !== "set" && Number(plusQuantity) <= 0)
-                  }
-                  className="px-4 py-2 rounded-xl bg-[#348bdd] hover:bg-[#2b7bc4] text-white text-xs font-semibold flex items-center gap-1.5 shadow-xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  {isSubmittingModal ? (
-                    <>
-                      <Loader2 size={13} className="animate-spin" />
-                      <span>Saving...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Check size={14} />
-                      <span>
-                        {plusMode === "increase"
-                          ? `Add ${plusQuantity || 0} ${plusUnit}`
-                          : plusMode === "decrease"
-                          ? `Deduct ${plusQuantity || 0} ${plusUnit}`
-                          : `Set Stock`}
-                      </span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
