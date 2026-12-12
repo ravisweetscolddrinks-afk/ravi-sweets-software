@@ -931,11 +931,10 @@ export default function WarehouseEntryPage() {
           {/* Modal Form Body */}
           <form
             onSubmit={handleSaveWarehouseEntry}
-            className="flex-1 flex flex-col overflow-hidden bg-slate-50/50"
+            className="flex-1 min-h-0 flex flex-col overflow-hidden bg-slate-50/50"
           >
-            {/* Top Config & Filters Bar */}
-            <div className="bg-white border-b border-slate-200 px-6 py-3 shrink-0 space-y-3">
-              {/* Row 1: Date & Purpose Notes */}
+            {/* Top Config Bar: Entry Date & Notes */}
+            <div className="bg-white border-b border-slate-200 px-6 py-2.5 shrink-0">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-[11px] font-medium text-slate-600 uppercase tracking-wider mb-1">
@@ -963,351 +962,345 @@ export default function WarehouseEntryPage() {
                   />
                 </div>
               </div>
+            </div>
 
-              {/* Row 2: Search & Category Filter Pills */}
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-100">
-                <div className="relative w-full sm:w-72">
-                  <Search size={14} className="absolute left-3 top-2.5 text-slate-400" />
-                  <input
-                    type="text"
-                    placeholder="Search product name..."
-                    value={itemSearchTerm}
-                    onChange={(e) => setItemSearchTerm(e.target.value)}
-                    className="w-full pl-9 pr-3 py-1.5 text-xs rounded-md border focus:outline-none focus:ring-1 focus:ring-[#348bdd] bg-slate-50/70"
-                    style={{ borderColor: "var(--color-border-base)" }}
-                  />
-                  {itemSearchTerm && (
+            {/* Split Workspace: Left Side = Products, Right Side = Selected Items + Proof Photos */}
+            <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+              {/* LEFT PANE: Products Catalog & Filters */}
+              <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden bg-slate-50/50">
+                {/* Search & Category Filter Header */}
+                <div className="px-5 py-3 bg-white border-b border-slate-200 space-y-2.5 shrink-0">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wide flex items-center gap-2 shrink-0">
+                      <Boxes size={14} className="text-[#348bdd]" />
+                      <span>Manufacturing Products ({displayedCardProducts.length})</span>
+                    </h3>
+
+                    <div className="relative w-full sm:w-64">
+                      <Search size={14} className="absolute left-3 top-2.5 text-slate-400" />
+                      <input
+                        type="text"
+                        placeholder="Search product name..."
+                        value={itemSearchTerm}
+                        onChange={(e) => setItemSearchTerm(e.target.value)}
+                        className="w-full pl-9 pr-7 py-1.5 text-xs rounded-md border focus:outline-none focus:ring-1 focus:ring-[#348bdd] bg-slate-50/70"
+                        style={{ borderColor: "var(--color-border-base)" }}
+                      />
+                      {itemSearchTerm && (
+                        <button
+                          type="button"
+                          onClick={() => setItemSearchTerm("")}
+                          className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                        >
+                          <X size={12} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Category Filter Pills */}
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 text-xs">
                     <button
                       type="button"
-                      onClick={() => setItemSearchTerm("")}
-                      className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600 cursor-pointer"
-                    >
-                      <X size={12} />
-                    </button>
-                  )}
-                </div>
-
-                {/* Category Filter Pills */}
-                <div className="flex items-center gap-1.5 overflow-x-auto pb-1 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedCategory("all")}
-                    className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer transition-colors whitespace-nowrap ${
-                      selectedCategory === "all"
-                        ? "bg-[#348bdd] text-white shadow-2xs"
-                        : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-                    }`}
-                  >
-                    All ({products.length})
-                  </button>
-                  {productCategories.map((cat) => (
-                    <button
-                      key={cat}
-                      type="button"
-                      onClick={() => setSelectedCategory(cat)}
+                      onClick={() => setSelectedCategory("all")}
                       className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer transition-colors whitespace-nowrap ${
-                        selectedCategory === cat
+                        selectedCategory === "all"
                           ? "bg-[#348bdd] text-white shadow-2xs"
                           : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                       }`}
                     >
-                      {cat}
+                      All ({products.length})
                     </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            {/* Middle Main Scroll Area */}
-            <div className="flex-1 overflow-y-auto p-6 space-y-6">
-              {/* Manufacturing Stock Cards Grid: "card type Ui image below name thats it" */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wide flex items-center gap-2">
-                    <Boxes size={14} className="text-[#348bdd]" />
-                    <span>Select Manufacturing Stock Items ({selectedItems.length} selected)</span>
-                  </h3>
-                  <span className="text-[11px] text-slate-500 font-mono">
-                    Showing {displayedCardProducts.length} manufacturing items • Click card to select
-                  </span>
+                    {productCategories.map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setSelectedCategory(cat)}
+                        className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                          selectedCategory === cat
+                            ? "bg-[#348bdd] text-white shadow-2xs"
+                            : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                        }`}
+                      >
+                        {cat}
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
-                {isLoadingItems ? (
-                  <div className="py-20 text-center text-slate-400">
-                    <RotateCw size={24} className="animate-spin inline mr-2 text-[#348bdd]" />
-                    Loading manufacturing stock items...
-                  </div>
-                ) : displayedCardProducts.length === 0 ? (
-                  <div className="py-16 text-center text-slate-400 text-xs bg-white rounded-xl border border-slate-200">
-                    No manufacturing stock items match the filter.
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-8 gap-3 max-h-[46vh] overflow-y-auto p-2.5 border border-slate-200 rounded-xl bg-white shadow-2xs">
-                    {displayedCardProducts.map((prod) => {
-                      const isSelected = selectedItems.some((i) => i.itemId === prod.id);
-                      return (
-                        <div
-                          key={prod.id}
-                          onClick={() => handleToggleProductSelection(prod)}
-                          className={`perf-card-item group relative rounded-xl border-2 transition-colors cursor-pointer overflow-hidden flex flex-col bg-white select-none ${
-                            isSelected
-                              ? "border-[#348bdd] ring-2 ring-blue-200 bg-blue-50/25 shadow-xs"
-                              : "border-slate-200 hover:border-slate-300 hover:shadow-2xs"
-                          }`}
-                        >
-                          {/* Image */}
-                          <div className="aspect-square w-full bg-slate-100 overflow-hidden relative">
-                            <img
-                              src={getOptimizedImageUrl(prod.imageUrl, 200) || "/logo.png"}
-                              alt={prod.name}
-                              loading="lazy"
-                              decoding="async"
-                              className="w-full h-full object-cover"
-                              onError={(e) => {
-                                (e.target as HTMLImageElement).src = "/logo.png";
-                              }}
-                            />
-                            {isSelected && (
-                              <div className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-[#348bdd] text-white flex items-center justify-center shadow-md">
-                                <Check size={13} />
+                {/* Left Scrollable Product Cards Grid */}
+                <div className="flex-1 min-h-0 overflow-y-auto p-4">
+                  {isLoadingItems ? (
+                    <div className="py-20 text-center text-slate-400">
+                      <RotateCw size={24} className="animate-spin inline mr-2 text-[#348bdd]" />
+                      Loading manufacturing stock items...
+                    </div>
+                  ) : displayedCardProducts.length === 0 ? (
+                    <div className="py-16 text-center text-slate-400 text-xs bg-white rounded-xl border border-slate-200">
+                      No manufacturing stock items match the filter.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-2.5">
+                      {displayedCardProducts.map((prod) => {
+                        const isSelected = selectedItems.some((i) => i.itemId === prod.id);
+                        return (
+                          <div
+                            key={prod.id}
+                            onClick={() => handleToggleProductSelection(prod)}
+                            className={`perf-card-item group relative rounded-xl border-2 transition-colors cursor-pointer overflow-hidden flex flex-col bg-white select-none ${
+                              isSelected
+                                ? "border-[#348bdd] ring-2 ring-blue-200 bg-blue-50/25 shadow-xs"
+                                : "border-slate-200 hover:border-slate-300 hover:shadow-2xs"
+                            }`}
+                          >
+                            {/* Image */}
+                            <div className="aspect-square w-full bg-slate-100 overflow-hidden relative">
+                              <img
+                                src={getOptimizedImageUrl(prod.imageUrl, 200) || "/logo.png"}
+                                alt={prod.name}
+                                loading="lazy"
+                                decoding="async"
+                                className="w-full h-full object-cover"
+                                onError={(e) => {
+                                  (e.target as HTMLImageElement).src = "/logo.png";
+                                }}
+                              />
+                              {isSelected && (
+                                <div className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-[#348bdd] text-white flex items-center justify-center shadow-md">
+                                  <Check size={13} />
+                                </div>
+                              )}
+                              {/* Stock badge */}
+                              <div className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/75 text-white font-mono text-[9px]">
+                                {prod.stock} {prod.unit}
                               </div>
-                            )}
-                            {/* Stock badge */}
-                            <div className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/75 text-white font-mono text-[9px]">
-                              {prod.stock} {prod.unit}
+                            </div>
+
+                            {/* Name below image */}
+                            <div className="p-2 text-center flex-1 flex flex-col justify-center bg-white border-t border-slate-100">
+                              <span className="text-xs font-semibold text-slate-800 line-clamp-2 leading-tight">
+                                {prod.name}
+                              </span>
+                              <span className="text-[10px] text-slate-400 font-mono mt-0.5 truncate">
+                                {prod.category || "Stock Item"}
+                              </span>
                             </div>
                           </div>
-
-                          {/* Name below image - "image below name thats it" */}
-                          <div className="p-2 text-center flex-1 flex flex-col justify-center bg-white border-t border-slate-100">
-                            <span className="text-xs font-semibold text-slate-800 line-clamp-2 leading-tight">
-                              {prod.name}
-                            </span>
-                            <span className="text-[10px] text-slate-400 font-mono mt-0.5 truncate">
-                              {prod.category || "Stock Item"}
-                            </span>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               </div>
 
-              {/* Selected Products Quantities Table */}
-              {selectedItems.length > 0 && (
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wide flex items-center gap-2">
-                      <PackageCheck size={14} className="text-emerald-600" />
-                      <span>Enter Deduction Quantities ({selectedItems.length})</span>
-                    </h3>
+              {/* RIGHT PANE: Selected Items & Deduction Quantities + Proof Photos */}
+              <div className="w-full lg:w-[450px] xl:w-[520px] shrink-0 min-h-[280px] lg:min-h-0 flex flex-col overflow-hidden border-t lg:border-t-0 lg:border-l border-slate-200 bg-white">
+                {/* Selected Items Header */}
+                <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between shrink-0">
+                  <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wide flex items-center gap-2">
+                    <PackageCheck size={15} className="text-emerald-600" />
+                    <span>Selected Items ({selectedItems.length})</span>
+                  </h3>
+                  {selectedItems.length > 0 && (
                     <button
                       type="button"
                       onClick={() => setSelectedItems([])}
-                      className="text-[11px] text-rose-600 hover:underline cursor-pointer"
+                      className="text-[11px] font-medium text-rose-600 hover:underline cursor-pointer"
                     >
-                      Clear Selection
+                      Clear All
                     </button>
-                  </div>
-
-                  <div className="border border-slate-200 rounded-xl overflow-hidden bg-white shadow-2xs">
-                    <table className="w-full text-xs text-left border-collapse">
-                      <thead className="bg-slate-50 border-b border-slate-200 text-[10px] font-mono uppercase text-slate-500">
-                        <tr>
-                          <th className="py-2.5 px-4 w-12 text-center">#</th>
-                          <th className="py-2.5 px-4">Manufacturing Item</th>
-                          <th className="py-2.5 px-4 text-center">Manufacturing Stock</th>
-                          <th className="py-2.5 px-4 text-center w-48">Deduct Quantity</th>
-                          <th className="py-2.5 px-4 text-center">Remaining Stock</th>
-                          <th className="py-2.5 px-4 text-center w-12"></th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {selectedItems.map((selItem, sIdx) => {
-                          const current = Number(selItem.currentStock) || 0;
-                          const deduct = Number(selItem.quantity) || 0;
-                          const rem = Math.max(0, Number((current - deduct).toFixed(3)));
-                          const isExceeding = deduct > current && current > 0;
-
-                          return (
-                            <tr key={selItem.itemId} className="hover:bg-slate-50/50">
-                              <td className="py-2.5 px-4 text-center font-mono text-slate-400">
-                                {sIdx + 1}
-                              </td>
-
-                              <td className="py-2.5 px-4">
-                                <div className="flex items-center gap-2.5">
-                                  <img
-                                    src={selItem.imageUrl || "/logo.png"}
-                                    alt={selItem.name}
-                                    className="w-9 h-9 rounded-md object-cover border border-slate-200 shrink-0"
-                                    onError={(e) => {
-                                      (e.target as HTMLImageElement).src = "/logo.png";
-                                    }}
-                                  />
-                                  <div>
-                                    <div className="font-semibold text-slate-900">{selItem.name}</div>
-                                    <div className="text-[10px] text-slate-400 font-mono">
-                                      Unit: {selItem.unit}
-                                    </div>
-                                  </div>
-                                </div>
-                              </td>
-
-                              <td className="py-2.5 px-4 text-center font-mono text-slate-600">
-                                {current > 0 ? `${current} ${selItem.unit}` : "—"}
-                              </td>
-
-                              <td className="py-2.5 px-4 text-center">
-                                <div className="inline-flex items-center border border-slate-300 rounded-md overflow-hidden bg-white shadow-2xs">
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      handleItemQuantityChange(
-                                        selItem.itemId,
-                                        Math.max(1, (Number(selItem.quantity) || 1) - 1)
-                                      )
-                                    }
-                                    className="w-7 h-7 flex items-center justify-center bg-slate-50 hover:bg-slate-100 text-slate-600 cursor-pointer"
-                                  >
-                                    <Minus size={12} />
-                                  </button>
-                                  <input
-                                    type="number"
-                                    min="0.001"
-                                    step="any"
-                                    value={selItem.quantity}
-                                    onChange={(e) =>
-                                      handleItemQuantityChange(
-                                        selItem.itemId,
-                                        Number(e.target.value)
-                                      )
-                                    }
-                                    className="w-16 h-7 text-center font-mono font-bold text-xs border-x border-slate-300 focus:outline-none focus:ring-1 focus:ring-[#348bdd]"
-                                  />
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      handleItemQuantityChange(
-                                        selItem.itemId,
-                                        (Number(selItem.quantity) || 0) + 1
-                                      )
-                                    }
-                                    className="w-7 h-7 flex items-center justify-center bg-slate-50 hover:bg-slate-100 text-[#348bdd] font-bold cursor-pointer"
-                                  >
-                                    <Plus size={12} />
-                                  </button>
-                                </div>
-                              </td>
-
-                              <td className="py-2.5 px-4 text-center font-mono">
-                                {current > 0 ? (
-                                  <span
-                                    className={`font-semibold ${
-                                      isExceeding ? "text-amber-600" : "text-emerald-700"
-                                    }`}
-                                  >
-                                    {rem} {selItem.unit}
-                                  </span>
-                                ) : (
-                                  <span className="text-slate-400">Untracked</span>
-                                )}
-                              </td>
-
-                              <td className="py-2.5 px-4 text-center">
-                                <button
-                                  type="button"
-                                  onClick={() => handleRemoveSelectedItem(selItem.itemId)}
-                                  className="text-slate-400 hover:text-rose-600 p-1 cursor-pointer"
-                                  title="Remove product"
-                                >
-                                  <X size={14} />
-                                </button>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              )}
-
-              {/* Warehouse Photos Section */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wide flex items-center gap-2">
-                      <Camera size={14} className="text-[#348bdd]" />
-                      <span>Warehouse Photos Proof ({attachedPhotos.length})</span>
-                    </h3>
-                    <p className="text-[11px] text-slate-500">
-                      Images are automatically compressed to &lt;60KB before uploading to ImageKit.
-                    </p>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setIsCameraOpen(true)}
-                      className="px-3 py-1.5 rounded-md bg-[#348bdd] hover:bg-[#2877c3] text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer shadow-2xs transition-colors"
-                    >
-                      <Camera size={13} />
-                      <span>Take Photo</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      className="px-3 py-1.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium flex items-center gap-1.5 cursor-pointer shadow-2xs transition-colors"
-                    >
-                      <Upload size={13} className="text-slate-500" />
-                      <span>Choose Files</span>
-                    </button>
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      multiple
-                      accept="image/*"
-                      onChange={handleFileSelect}
-                      className="hidden"
-                    />
-                  </div>
+                  )}
                 </div>
 
-                {attachedPhotos.length > 0 ? (
-                  <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-3 p-3.5 rounded-xl border border-slate-200 bg-white shadow-2xs">
-                    {attachedPhotos.map((photo, pIdx) => (
-                      <div
-                        key={pIdx}
-                        className="relative rounded-lg overflow-hidden border border-slate-200 bg-slate-50 group aspect-square flex flex-col justify-between shadow-2xs"
-                      >
-                        <img
-                          src={photo.previewUrl}
-                          alt={`Proof ${pIdx + 1}`}
-                          className="w-full h-full object-cover"
-                        />
-                        <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-black/70 text-white text-[9px] font-mono">
-                          {photo.sizeKB} KB
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => handleRemovePhoto(pIdx)}
-                          className="absolute top-1 right-1 w-5 h-5 rounded-full bg-red-600 text-white flex items-center justify-center opacity-85 hover:opacity-100 transition-opacity cursor-pointer shadow"
-                          title="Remove photo"
+                {/* Selected Items List */}
+                <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-2.5">
+                  {selectedItems.length === 0 ? (
+                    <div className="h-full min-h-[160px] flex flex-col items-center justify-center text-center p-6 rounded-xl border border-dashed border-slate-200 bg-slate-50/50 text-xs text-slate-400">
+                      <Boxes size={26} className="text-slate-300 mb-2" />
+                      <div className="font-medium text-slate-600">No products selected yet</div>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        Click any product card on the left to add it and enter deduction quantity.
+                      </p>
+                    </div>
+                  ) : (
+                    selectedItems.map((selItem, sIdx) => {
+                      const current = Number(selItem.currentStock) || 0;
+                      const deduct = Number(selItem.quantity) || 0;
+                      const rem = Math.max(0, Number((current - deduct).toFixed(3)));
+                      const isExceeding = deduct > current && current > 0;
+
+                      return (
+                        <div
+                          key={selItem.itemId}
+                          className="p-2.5 rounded-xl border border-slate-200 bg-white hover:border-slate-300 transition-colors flex flex-col gap-2 shadow-2xs"
                         >
-                          <X size={11} />
-                        </button>
-                      </div>
-                    ))}
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                              <span className="text-[10px] font-mono text-slate-400 w-4 shrink-0">
+                                {sIdx + 1}.
+                              </span>
+                              <img
+                                src={selItem.imageUrl || "/logo.png"}
+                                alt={selItem.name}
+                                className="w-9 h-9 rounded-lg object-cover border border-slate-200 shrink-0"
+                                onError={(e) => {
+                                  (e.target as HTMLImageElement).src = "/logo.png";
+                                }}
+                              />
+                              <div className="min-w-0 flex-1">
+                                <div className="text-xs font-semibold text-slate-900 truncate">
+                                  {selItem.name}
+                                </div>
+                                <div className="text-[10px] font-mono text-slate-500 flex items-center gap-2">
+                                  <span>
+                                    Stock: {current > 0 ? `${current} ${selItem.unit}` : "Untracked"}
+                                  </span>
+                                  {current > 0 && (
+                                    <span
+                                      className={`font-semibold ${
+                                        isExceeding ? "text-amber-600" : "text-emerald-700"
+                                      }`}
+                                    >
+                                      → Rem: {rem} {selItem.unit}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveSelectedItem(selItem.itemId)}
+                              className="p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer shrink-0"
+                              title="Remove product"
+                            >
+                              <X size={14} />
+                            </button>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100">
+                            <span className="text-[10px] font-mono uppercase text-slate-400">
+                              Deduct Qty ({selItem.unit})
+                            </span>
+
+                            <div className="inline-flex items-center border border-slate-300 rounded-lg overflow-hidden bg-white shadow-2xs">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleItemQuantityChange(
+                                    selItem.itemId,
+                                    Math.max(1, (Number(selItem.quantity) || 1) - 1)
+                                  )
+                                }
+                                className="w-7 h-7 flex items-center justify-center bg-slate-50 hover:bg-slate-100 text-slate-600 cursor-pointer"
+                              >
+                                <Minus size={12} />
+                              </button>
+                              <input
+                                type="number"
+                                min="0.001"
+                                step="any"
+                                value={selItem.quantity}
+                                onChange={(e) =>
+                                  handleItemQuantityChange(
+                                    selItem.itemId,
+                                    Number(e.target.value)
+                                  )
+                                }
+                                className="w-16 h-7 text-center font-mono font-bold text-xs border-x border-slate-300 focus:outline-none focus:ring-1 focus:ring-[#348bdd]"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleItemQuantityChange(
+                                    selItem.itemId,
+                                    (Number(selItem.quantity) || 0) + 1
+                                  )
+                                }
+                                className="w-7 h-7 flex items-center justify-center bg-slate-50 hover:bg-slate-100 text-[#348bdd] font-bold cursor-pointer"
+                              >
+                                <Plus size={12} />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+
+                {/* Warehouse Photos Proof Section in Right Pane */}
+                <div className="shrink-0 border-t border-slate-200 bg-slate-50/70 p-3.5 space-y-2 max-h-48 overflow-y-auto">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-[11px] font-bold text-slate-800 uppercase tracking-wide flex items-center gap-1.5">
+                        <Camera size={13} className="text-[#348bdd]" />
+                        <span>Photos Proof ({attachedPhotos.length})</span>
+                      </h3>
+                      <p className="text-[10px] text-slate-400">Compressed &lt;60KB</p>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setIsCameraOpen(true)}
+                        className="px-2.5 py-1 rounded-md bg-[#348bdd] hover:bg-[#2877c3] text-white text-[11px] font-medium flex items-center gap-1 cursor-pointer shadow-2xs transition-colors"
+                      >
+                        <Camera size={12} />
+                        <span>Photo</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-medium flex items-center gap-1 cursor-pointer shadow-2xs transition-colors"
+                      >
+                        <Upload size={12} className="text-slate-500" />
+                        <span>Files</span>
+                      </button>
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        multiple
+                        accept="image/*"
+                        onChange={handleFileSelect}
+                        className="hidden"
+                      />
+                    </div>
                   </div>
-                ) : (
-                  <div className="p-6 rounded-xl border border-dashed border-slate-300 text-center text-xs text-slate-400 bg-white">
-                    <ImageIcon size={22} className="mx-auto text-slate-300 mb-1" />
-                    No photos attached yet. Click <strong>Take Photo</strong> or <strong>Choose Files</strong> to attach proof.
-                  </div>
-                )}
+
+                  {attachedPhotos.length > 0 ? (
+                    <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                      {attachedPhotos.map((photo, pIdx) => (
+                        <div
+                          key={pIdx}
+                          className="relative w-14 h-14 rounded-lg overflow-hidden border border-slate-200 bg-white shrink-0 shadow-2xs"
+                        >
+                          <img
+                            src={photo.previewUrl}
+                            alt={`Proof ${pIdx + 1}`}
+                            className="w-full h-full object-cover"
+                          />
+                          <span className="absolute bottom-0.5 left-0.5 px-1 rounded bg-black/70 text-white text-[8px] font-mono">
+                            {photo.sizeKB}KB
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleRemovePhoto(pIdx)}
+                            className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-red-600 text-white flex items-center justify-center opacity-90 hover:opacity-100 cursor-pointer shadow"
+                            title="Remove photo"
+                          >
+                            <X size={9} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="py-2.5 px-3 rounded-lg border border-dashed border-slate-300 text-center text-[11px] text-slate-400 bg-white">
+                      No photos attached yet.
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
 
