@@ -18,6 +18,7 @@ import { db } from "@/lib/firebase";
 import { useToast } from "@/components/ToastProvider";
 import { EmployeeItem } from "@/app/employees/page";
 import { EmployeeAdvance, AdvanceInstallment } from "@/types/advance";
+import { formatDateDDMMYYYY, getTodayDateISO } from "@/lib/dateUtils";
 import QRCode from "qrcode";
 import {
   User,
@@ -75,7 +76,7 @@ export default function EmployeeDetailsPage({
   const [isAddAdvanceModalOpen, setIsAddAdvanceModalOpen] = useState<boolean>(false);
   const [advanceAmount, setAdvanceAmount] = useState<string>("");
   const [advanceDate, setAdvanceDate] = useState<string>(
-    new Date().toISOString().split("T")[0]
+    getTodayDateISO()
   );
   const [advanceReason, setAdvanceReason] = useState<string>("");
   const [advanceNotes, setAdvanceNotes] = useState<string>("");
@@ -747,6 +748,111 @@ export default function EmployeeDetailsPage({
                 </div>
               </div>
 
+              {/* Employee Advances Overview Card (Displayed Directly on Employee Details Page) */}
+              <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-2">
+                    <Wallet size={14} className="text-[#348bdd]" />
+                    <span>Employee Advances ({advances.length})</span>
+                  </h3>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAdvanceAmount("");
+                        setAdvanceReason("");
+                        setAdvanceNotes("");
+                        setAdvanceDate(getTodayDateISO());
+                        setIsAddAdvanceModalOpen(true);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-[#348bdd] hover:bg-[#2475c8] text-white text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus size={12} />
+                      <span>Add Advance</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("advances")}
+                      className="px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-[11px] font-medium cursor-pointer"
+                    >
+                      Manage All →
+                    </button>
+                  </div>
+                </div>
+
+                {/* Quick Advances Totals Strip */}
+                <div className="grid grid-cols-3 gap-3 text-xs">
+                  <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/70">
+                    <span className="text-[10px] text-slate-400 block">Total Given</span>
+                    <span className="font-mono font-bold text-slate-800 text-sm">
+                      ₹{advancesAnalytics.totalGiven.toLocaleString("en-IN")}
+                    </span>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-emerald-50/60 border border-emerald-200/60">
+                    <span className="text-[10px] text-emerald-700 block">Repaid</span>
+                    <span className="font-mono font-bold text-emerald-700 text-sm">
+                      ₹{advancesAnalytics.totalRepaid.toLocaleString("en-IN")}
+                    </span>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-rose-50/60 border border-rose-200/60">
+                    <span className="text-[10px] text-rose-600 block">Balance Due</span>
+                    <span className="font-mono font-bold text-rose-600 text-sm">
+                      ₹{advancesAnalytics.totalBalance.toLocaleString("en-IN")}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Recent Advances Rows */}
+                {isLoadingAdvances ? (
+                  <div className="py-4 text-center text-xs text-slate-400">Loading advances...</div>
+                ) : advances.length === 0 ? (
+                  <div className="py-4 text-center text-xs text-slate-400 bg-slate-50/60 rounded-xl border border-dashed border-slate-200">
+                    No advances recorded for this employee yet.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+                    {advances.slice(0, 5).map((adv) => (
+                      <div
+                        key={adv.id}
+                        className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs hover:bg-slate-50/70"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="font-medium text-slate-800 truncate">{adv.reason}</span>
+                            <span
+                              className={`px-1.5 py-0.2 rounded-full text-[9px] font-semibold uppercase ${
+                                adv.status === "Open"
+                                  ? "bg-amber-50 text-amber-700 border border-amber-200"
+                                  : "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                              }`}
+                            >
+                              {adv.status}
+                            </span>
+                          </div>
+                          <div className="text-[10px] font-mono text-slate-400 mt-0.5">
+                            Date: {formatDateDDMMYYYY(adv.date)}
+                            {adv.notes ? ` • ${adv.notes}` : ""}
+                          </div>
+                        </div>
+
+                        <div className="text-right font-mono shrink-0">
+                          <div className="font-semibold text-slate-800">
+                            ₹{adv.amount.toLocaleString("en-IN")}
+                          </div>
+                          {adv.balanceAmount > 0 && (
+                            <div className="text-[10px] text-rose-600">
+                              Due: ₹{adv.balanceAmount.toLocaleString("en-IN")}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               {/* Emergency Contact */}
               <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs">
                 <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider mb-4 flex items-center gap-2">
@@ -1021,7 +1127,7 @@ export default function EmployeeDetailsPage({
                               </span>
                             </div>
                             <div className="flex items-center gap-2 text-[11px] text-slate-400 mt-0.5">
-                              <span>Date: {adv.date}</span>
+                              <span>Date: {formatDateDDMMYYYY(adv.date)}</span>
                               {adv.notes && (
                                 <>
                                   <span>•</span>

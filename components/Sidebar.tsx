@@ -33,11 +33,13 @@ import {
   UtensilsCrossed,
   ChevronDown,
   Warehouse,
+  Printer,
   Scan,
   Archive,
   GripVertical,
   RotateCcw,
   QrCode,
+  Coins,
 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 
@@ -145,6 +147,12 @@ export const SIDEBAR_ITEMS: NavItem[] = [
     category: "Inventory & Operations",
   },
   {
+    name: "Warehouse Print",
+    href: "/warehouse-print",
+    icon: Printer,
+    category: "Inventory & Operations",
+  },
+  {
     name: "Utilities",
     href: "/utilities",
     aliases: ["/packing-utilities", "/utilities", "/packing-materials"],
@@ -231,6 +239,13 @@ export const SIDEBAR_ITEMS: NavItem[] = [
     name: "Employees",
     href: "/employees",
     icon: UserCheck,
+    category: "Human Resources",
+  },
+  {
+    name: "Employee Advances",
+    href: "/employee-advances",
+    aliases: ["/advances"],
+    icon: Coins,
     category: "Human Resources",
   },
   {

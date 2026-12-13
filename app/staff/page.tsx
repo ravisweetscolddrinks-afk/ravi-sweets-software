@@ -109,6 +109,7 @@ export const AVAILABLE_MENUS: MenuItemOption[] = [
   { id: "/worksheet", name: "Work Sheet", category: "Inventory & Operations" },
   { id: "/manufacturing-stock-analysis", name: "Manufacturing Stock Analysis", category: "Inventory & Operations" },
   { id: "/warehouse-entry", name: "Warehouse Entry", category: "Inventory & Operations" },
+  { id: "/warehouse-print", name: "Warehouse Print", category: "Inventory & Operations" },
   { id: "/scan-product", name: "Scan Product", category: "Inventory & Operations" },
   { id: "/vendor-manager", name: "Vendor Manager", category: "Inventory & Operations" },
   { id: "/caterers", name: "Buyers", category: "Buyers" },
@@ -129,6 +130,7 @@ export const AVAILABLE_MENUS: MenuItemOption[] = [
   // Human Resources
   { id: "/staff", name: "Staff Management", category: "Human Resources" },
   { id: "/employees", name: "Employees", category: "Human Resources" },
+  { id: "/employee-advances", name: "Employee Advances", category: "Human Resources" },
   { id: "/payroll", name: "Payroll", category: "Human Resources" },
   { id: "/employee-attendance", name: "Employee Attendance", category: "Human Resources" },
 

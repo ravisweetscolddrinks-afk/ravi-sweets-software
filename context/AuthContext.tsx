@@ -276,6 +276,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         "/barcodes": "/barcode-generator",
         "/work-sheet": "/worksheet",
         "/employee-attendence": "/employee-attendance",
+        "/advances": "/employee-advances",
       };
 
       const normalizedPath = routeAliases[cleanPath] || cleanPath;
