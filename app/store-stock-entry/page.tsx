@@ -175,7 +175,7 @@ export default function StoreStockEntryPage() {
   // Editing State (per-card drafts + Edit All bulk bar)
   const [isBulkEditOpen, setIsBulkEditOpen] = useState<boolean>(false);
   const [rowDrafts, setRowDrafts] = useState<Record<string, RowDraft>>({});
-  const [globalBulkMode, setGlobalBulkMode] = useState<StockActionMode>("increase");
+  const [globalBulkMode, setGlobalBulkMode] = useState<StockActionMode>("set");
   const [globalBulkUnit, setGlobalBulkUnit] = useState<InputUnit>("Tray");
   const [applyAllQtyInput, setApplyAllQtyInput] = useState<string>("");
   const [savingProductId, setSavingProductId] = useState<string | null>(null);
@@ -456,6 +456,9 @@ export default function StoreStockEntryPage() {
     inputUnit: InputUnit
   ) => {
     if (!selectedStoreId) return;
+    if (!isSuperAdmin) {
+      throw new Error("Only Super Admin can set store stock.");
+    }
     if (effectiveDateStr !== todayStr && !isSuperAdmin) {
       throw new Error("Only Super Admin can edit previous dates.");
     }
@@ -473,11 +476,7 @@ export default function StoreStockEntryPage() {
     const existingLog = dayLogsMap.get(product.id);
     const prevEntries = existingLog?.entries || [];
 
-    const editorLabel = isSuperAdmin
-      ? currentUser?.displayName || "Super Admin"
-      : currentUser?.role === "staff"
-      ? currentUser.name
-      : "Counter";
+    const editorLabel = currentUser?.displayName || "Super Admin";
 
     const newEntry: DailyEntryItem = {
       id: `ent_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
@@ -538,25 +537,25 @@ export default function StoreStockEntryPage() {
     return { nextNativeQty, nextKg, inputKg };
   };
 
-  // Draft helpers (Tray selected by default)
+  // Draft helpers (Tray selected by default, Set mode only)
   const getDraftForRow = useCallback(
     (productId: string): RowDraft => {
       return (
         rowDrafts[productId] || {
-          mode: globalBulkMode,
+          mode: "set",
           quantity: "",
           unit: globalBulkUnit || "Tray",
         }
       );
     },
-    [rowDrafts, globalBulkMode, globalBulkUnit]
+    [rowDrafts, globalBulkUnit]
   );
 
   const updateRowDraft = useCallback(
     (productId: string, patch: Partial<RowDraft>) => {
       setRowDrafts((prev) => {
         const current = prev[productId] || {
-          mode: globalBulkMode,
+          mode: "set",
           quantity: "",
           unit: globalBulkUnit || "Tray",
         };
@@ -565,59 +564,36 @@ export default function StoreStockEntryPage() {
           [productId]: {
             ...current,
             ...patch,
+            mode: "set",
           },
         };
       });
     },
-    [globalBulkMode, globalBulkUnit]
+    [globalBulkUnit]
   );
 
   const handleStepRowQty = useCallback(
     (productId: string, action: "increase" | "decrease") => {
       setRowDrafts((prev) => {
         const current = prev[productId] || {
-          mode: globalBulkMode,
+          mode: "set",
           quantity: "",
           unit: globalBulkUnit || "Tray",
         };
         const base = current.quantity === "" ? 0 : Number(current.quantity) || 0;
-
-        if (current.mode === "set") {
-          const delta = action === "increase" ? 1 : -1;
-          const nextVal = Math.max(0, Number((base + delta).toFixed(2)));
-          return {
-            ...prev,
-            [productId]: {
-              ...current,
-              mode: "set",
-              quantity: String(nextVal),
-            },
-          };
-        }
-
-        if (current.mode !== action) {
-          return {
-            ...prev,
-            [productId]: {
-              ...current,
-              mode: action,
-              quantity: "1",
-            },
-          };
-        }
-
-        const nextVal = Number((base + 1).toFixed(2));
+        const delta = action === "increase" ? 1 : -1;
+        const nextVal = Math.max(0, Number((base + delta).toFixed(2)));
         return {
           ...prev,
           [productId]: {
             ...current,
-            mode: action,
+            mode: "set",
             quantity: String(nextVal),
           },
         };
       });
     },
-    [globalBulkMode, globalBulkUnit]
+    [globalBulkUnit]
   );
 
   // Save single card
@@ -651,8 +627,9 @@ export default function StoreStockEntryPage() {
 
   // Bulk Edit All handlers
   const handleToggleBulkEditAll = () => {
+    if (!isSuperAdmin) return;
     if (!isBulkEditOpen) {
-      setGlobalBulkMode("increase");
+      setGlobalBulkMode("set");
       setGlobalBulkUnit("Tray");
       setApplyAllQtyInput("");
       setIsBulkEditOpen(true);
@@ -729,35 +706,10 @@ export default function StoreStockEntryPage() {
 
   const handleStepBulkQty = (action: "increase" | "decrease") => {
     const base = applyAllQtyInput === "" ? 0 : Number(applyAllQtyInput) || 0;
-
-    if (globalBulkMode === "set") {
-      const delta = action === "increase" ? 1 : -1;
-      const nextVal = Math.max(0, Number((base + delta).toFixed(2)));
-      handleBulkQtyInputChange(String(nextVal));
-      return;
-    }
-
-    const nextMode: StockActionMode = action;
-    const nextQtyStr = globalBulkMode !== action ? "1" : String(Number((base + 1).toFixed(2)));
-
-    setGlobalBulkMode(nextMode);
-    setApplyAllQtyInput(nextQtyStr);
-    setRowDrafts((prev) => {
-      const next = { ...prev };
-      stockRows.forEach(({ product }) => {
-        const cur = next[product.id] || {
-          mode: nextMode,
-          quantity: nextQtyStr,
-          unit: globalBulkUnit || "Tray",
-        };
-        next[product.id] = {
-          ...cur,
-          mode: nextMode,
-          quantity: nextQtyStr,
-        };
-      });
-      return next;
-    });
+    const delta = action === "increase" ? 1 : -1;
+    const nextVal = Math.max(0, Number((base + delta).toFixed(2)));
+    setGlobalBulkMode("set");
+    handleBulkQtyInputChange(String(nextVal));
   };
 
   const handleSetAllZeroTrayPreset = () => {
@@ -788,6 +740,10 @@ export default function StoreStockEntryPage() {
   }, [stockRows, rowDrafts]);
 
   const handleSaveAllForDate = async () => {
+    if (!isSuperAdmin) {
+      showToast("Only Super Admin can set store stock.", "error");
+      return;
+    }
     if (!selectedStoreId || bulkEnteredProducts.length === 0) {
       showToast("Enter quantity for at least one product before saving", "error");
       return;
@@ -798,11 +754,7 @@ export default function StoreStockEntryPage() {
     }
 
     setIsSavingAll(true);
-    const editorLabel = isSuperAdmin
-      ? currentUser?.displayName || "Super Admin"
-      : currentUser?.role === "staff"
-      ? currentUser.name
-      : "Counter";
+    const editorLabel = currentUser?.displayName || "Super Admin";
 
     try {
       const CHUNK = 200;
@@ -1076,22 +1028,24 @@ export default function StoreStockEntryPage() {
             ))}
           </select>
 
-          <button
-            type="button"
-            onClick={handleToggleBulkEditAll}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-all cursor-pointer shadow-2xs ${
-              isBulkEditOpen
-                ? "bg-slate-800 text-white border-slate-800"
-                : "bg-white hover:bg-[#ebf4fc] text-[#348bdd] border-[#b8daf7]"
-            }`}
-          >
-            {isBulkEditOpen ? <X size={13} /> : <Plus size={13} />}
-            <span>{isBulkEditOpen ? "Close Edit All" : "Edit All"}</span>
-          </button>
+          {isSuperAdmin && (
+            <button
+              type="button"
+              onClick={handleToggleBulkEditAll}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-all cursor-pointer shadow-2xs ${
+                isBulkEditOpen
+                  ? "bg-slate-800 text-white border-slate-800"
+                  : "bg-white hover:bg-[#ebf4fc] text-[#348bdd] border-[#b8daf7]"
+              }`}
+            >
+              {isBulkEditOpen ? <X size={13} /> : <Plus size={13} />}
+              <span>{isBulkEditOpen ? "Close Edit All" : "Edit All"}</span>
+            </button>
+          )}
         </div>
 
-        {/* Bulk Controls Toolbar */}
-        {(isBulkEditOpen || bulkEnteredProducts.length > 0) && (
+        {/* Bulk Controls Toolbar (Super Admin Only) */}
+        {isSuperAdmin && (isBulkEditOpen || bulkEnteredProducts.length > 0) && (
           <div className="flex flex-wrap items-center gap-2 bg-white border border-[#b8daf7] rounded-xl px-3 py-1.5 shadow-xs animate-in fade-in duration-150">
             {isBulkEditOpen ? (
               <>
@@ -1102,36 +1056,8 @@ export default function StoreStockEntryPage() {
                 <div className="flex items-center border border-slate-200 rounded-lg p-0.5 bg-slate-50 text-[11px] font-medium">
                   <button
                     type="button"
-                    onClick={() => handleSetAllRowsMode("increase")}
-                    className={`px-2 py-0.5 rounded-md flex items-center gap-1 cursor-pointer transition-colors ${
-                      globalBulkMode === "increase"
-                        ? "bg-emerald-600 text-white shadow-2xs"
-                        : "text-slate-600 hover:text-slate-900"
-                    }`}
-                  >
-                    <Plus size={11} />
-                    <span>Inc</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSetAllRowsMode("decrease")}
-                    className={`px-2 py-0.5 rounded-md flex items-center gap-1 cursor-pointer transition-colors ${
-                      globalBulkMode === "decrease"
-                        ? "bg-rose-600 text-white shadow-2xs"
-                        : "text-slate-600 hover:text-slate-900"
-                    }`}
-                  >
-                    <Minus size={11} />
-                    <span>Dec</span>
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => handleSetAllRowsMode("set")}
-                    className={`px-2 py-0.5 rounded-md flex items-center gap-1 cursor-pointer transition-colors ${
-                      globalBulkMode === "set"
-                        ? "bg-[#348bdd] text-white shadow-2xs"
-                        : "text-slate-600 hover:text-slate-900"
-                    }`}
+                    className="px-2 py-0.5 rounded-md flex items-center gap-1 cursor-pointer transition-colors bg-[#348bdd] text-white shadow-2xs"
                   >
                     <Equal size={11} />
                     <span>Set</span>
@@ -1249,7 +1175,7 @@ export default function StoreStockEntryPage() {
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pb-6">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-3 pb-6">
           {stockRows.map(({ product, dayQty, dayKg, dayLog }) => {
             const trayCount = getTrayCount(product, dayQty, dayKg);
             const isPieceOrLitre =
@@ -1277,18 +1203,19 @@ export default function StoreStockEntryPage() {
             return (
               <div
                 key={product.id}
-                className={`perf-card-item rounded-2xl border bg-white p-2 shadow-2xs transition-colors flex flex-col gap-1.5 ${
+                className={`perf-card-item rounded-2xl border bg-white p-2.5 shadow-2xs transition-colors flex flex-col gap-2 ${
                   hasValidChange
                     ? "border-[#348bdd]/60 ring-1 ring-[#348bdd]/15"
                     : "border-slate-200/90 hover:border-slate-300"
                 }`}
               >
-                {/* Row 1: Image • Product Name (with v) • ₹Price Badge • Barcode Pill */}
-                <div className="flex items-center gap-1 min-w-0">
-                  <div className="w-8 h-8 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-center overflow-hidden shrink-0">
+                {/* Top Section: Left Square Image + Right Product Info & Stepper */}
+                <div className="flex items-stretch gap-2.5 min-w-0">
+                  {/* Left Side: Large Square Product Image */}
+                  <div className="w-28 sm:w-32 aspect-square rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-center overflow-hidden shrink-0 shadow-2xs self-center">
                     {product.imageUrl ? (
                       <img
-                        src={getOptimizedImageUrl(product.imageUrl, 96)}
+                        src={getOptimizedImageUrl(product.imageUrl, 256)}
                         alt={product.name}
                         loading="lazy"
                         decoding="async"
@@ -1298,186 +1225,158 @@ export default function StoreStockEntryPage() {
                         }}
                       />
                     ) : (
-                      <Boxes size={14} className="text-slate-300" />
+                      <Boxes size={32} className="text-slate-300" />
                     )}
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setExpandedCardIds((prev) => ({
-                        ...prev,
-                        [product.id]: !prev[product.id],
-                      }))
-                    }
-                    className="flex-1 min-w-0 h-8 px-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 flex items-center justify-between gap-1 text-left cursor-pointer transition-colors"
-                    title={`${product.name} — Click to view ${formatDateDDMMYYYY(effectiveDateStr)} entries`}
-                  >
-                    <span className="font-medium text-[11px] text-slate-900 truncate">
-                      {product.name}
-                    </span>
-                    <ChevronDown
-                      size={11}
-                      className={`text-slate-500 shrink-0 transition-transform ${
-                        isExpanded ? "rotate-180" : ""
-                      }`}
-                    />
-                  </button>
-
-                  <div className="h-8 px-1.5 rounded-lg bg-[#fffbeb] border border-[#fef3c7] text-[#b45309] flex items-center justify-center font-medium text-[10px] shrink-0 whitespace-nowrap">
-                    ₹{product.amount}/{product.unit}
-                  </div>
-
-                  {product.barcode && (
-                    <div className="h-8 px-1.5 rounded-lg bg-[#eff6ff] border border-[#dbeafe] text-[#1d5f9f] flex items-center gap-0.5 font-mono text-[10px] shrink-0">
-                      <Barcode size={10} />
-                      <span>{product.barcode}</span>
-                    </div>
-                  )}
-                </div>
-
-                {/* Row 2: Weight Pill (0.000 KG) • Tray Count (0 Trays) • Minus / Qty / Plus Stepper */}
-                <div className="flex items-center justify-between gap-1 min-w-0">
-                  <div className="flex items-center gap-1 min-w-0">
-                    <div className="h-7 px-1.5 rounded-lg bg-emerald-50 border border-emerald-200/70 flex items-center gap-1 shrink-0">
-                      <Scale size={11} className="text-emerald-700 shrink-0" />
-                      <span className="font-mono font-medium text-slate-900 text-[10.5px] whitespace-nowrap">
-                        {dayKg.toFixed(3)} KG
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-1 text-slate-800 text-[10.5px] font-mono shrink-0 whitespace-nowrap">
-                      <TraySvgIcon className="w-3.5 h-3.5 text-slate-700 shrink-0" />
-                      <span className="font-medium">
-                        {trayCount} {trayCount === 1 ? "Tray" : "Trays"}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-1 ml-auto shrink-0">
+                  {/* Right Side: Name, Price & Barcode, Weight & Trays, Qty Stepper */}
+                  <div className="flex-1 min-w-0 flex flex-col justify-between gap-1.5">
+                    {/* Row 1: Name Dropdown Button */}
                     <button
                       type="button"
-                      onClick={() => handleStepRowQty(product.id, "decrease")}
-                      className={`w-6 h-7 rounded-lg border flex items-center justify-center cursor-pointer transition-colors ${
-                        draft.mode === "decrease" && draft.quantity !== ""
-                          ? "bg-rose-600 border-rose-600 text-white"
-                          : "bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-600"
-                      }`}
-                      title="Decrement stock (starts from 1)"
-                    >
-                      <Minus size={11} />
-                    </button>
-
-                    <input
-                      type="number"
-                      step="any"
-                      min="0"
-                      placeholder="0"
-                      value={draft.quantity}
-                      onWheel={(e) => e.currentTarget.blur()}
-                      onChange={(e) =>
-                        updateRowDraft(product.id, { quantity: e.target.value })
+                      onClick={() =>
+                        setExpandedCardIds((prev) => ({
+                          ...prev,
+                          [product.id]: !prev[product.id],
+                        }))
                       }
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" && hasValidChange) {
-                          e.preventDefault();
-                          handleSaveCard(product, dayQty);
-                        }
-                      }}
-                      className="w-9 h-7 px-0.5 rounded-lg border border-slate-200 bg-white text-center font-mono text-[11px] text-slate-900 focus:outline-none focus:ring-1 focus:ring-[#348bdd]"
-                    />
-
-                    <button
-                      type="button"
-                      onClick={() => handleStepRowQty(product.id, "increase")}
-                      className={`w-6 h-7 rounded-lg border flex items-center justify-center cursor-pointer transition-colors ${
-                        draft.mode === "increase" && draft.quantity !== ""
-                          ? "bg-emerald-600 border-emerald-600 text-white"
-                          : "bg-emerald-50 hover:bg-emerald-100 border-emerald-200 text-emerald-600"
-                      }`}
-                      title="Increment stock (starts from 1)"
+                      className="w-full h-8 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 flex items-center justify-between gap-1 text-left cursor-pointer transition-colors"
+                      title={`${product.name} — Click to view ${formatDateDDMMYYYY(effectiveDateStr)} entries`}
                     >
-                      <Plus size={11} />
+                      <span className="font-medium text-xs text-slate-900 truncate">
+                        {product.name}
+                      </span>
+                      <ChevronDown
+                        size={13}
+                        className={`text-slate-500 shrink-0 transition-transform ${
+                          isExpanded ? "rotate-180" : ""
+                        }`}
+                      />
                     </button>
+
+                    {/* Row 2: Price & Barcode */}
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <div className="h-6 px-2 rounded-lg bg-[#fffbeb] border border-[#fef3c7] text-[#b45309] flex items-center justify-center font-medium text-[10.5px] shrink-0 whitespace-nowrap">
+                        ₹{product.amount}/{product.unit}
+                      </div>
+
+                      {product.barcode && (
+                        <div className="h-6 px-2 rounded-lg bg-[#eff6ff] border border-[#dbeafe] text-[#1d5f9f] flex items-center gap-1 font-mono text-[10.5px] shrink-0">
+                          <Barcode size={10} />
+                          <span>{product.barcode}</span>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Row 3: Weight & Tray Count Pills */}
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <div className="h-6 px-2 rounded-lg bg-emerald-50 border border-emerald-200/80 flex items-center gap-1 shrink-0">
+                        <Scale size={11} className="text-emerald-700 shrink-0" />
+                        <span className="font-mono font-medium text-slate-900 text-[10.5px] whitespace-nowrap">
+                          {dayKg.toFixed(3)} KG
+                        </span>
+                      </div>
+
+                      <div className="h-6 px-2 rounded-lg bg-slate-50 border border-slate-200 flex items-center gap-1 text-slate-800 text-[10.5px] font-mono shrink-0 whitespace-nowrap">
+                        <TraySvgIcon className="w-3.5 h-3.5 text-slate-700 shrink-0" />
+                        <span className="font-medium">
+                          {trayCount} {trayCount === 1 ? "Tray" : "Trays"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Row 4: Qty Stepper (Super Admin Only) */}
+                    {isSuperAdmin && (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleStepRowQty(product.id, "decrease")}
+                          className="w-8 h-7 rounded-lg border flex items-center justify-center cursor-pointer transition-colors bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-600 shrink-0"
+                          title="Decrease quantity by 1"
+                        >
+                          <Minus size={12} />
+                        </button>
+
+                        <input
+                          type="number"
+                          step="any"
+                          min="0"
+                          placeholder="0"
+                          value={draft.quantity}
+                          onWheel={(e) => e.currentTarget.blur()}
+                          onChange={(e) =>
+                            updateRowDraft(product.id, { quantity: e.target.value })
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && hasValidChange) {
+                              e.preventDefault();
+                              handleSaveCard(product, dayQty);
+                            }
+                          }}
+                          className="flex-1 min-w-0 h-7 px-1 rounded-lg border border-slate-200 bg-white text-center font-mono text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-[#348bdd]"
+                        />
+
+                        <button
+                          type="button"
+                          onClick={() => handleStepRowQty(product.id, "increase")}
+                          className="w-8 h-7 rounded-lg border flex items-center justify-center cursor-pointer transition-colors bg-emerald-50 hover:bg-emerald-100 border-emerald-200 text-emerald-600 shrink-0"
+                          title="Increase quantity by 1"
+                        >
+                          <Plus size={12} />
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
 
-                {/* Row 3: + Inc • - Dec • = Set • Unit Select • Check Save Button */}
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => updateRowDraft(product.id, { mode: "increase" })}
-                    className={`flex-1 h-7 px-1 rounded-lg border text-[10.5px] font-medium flex items-center justify-center gap-0.5 cursor-pointer transition-colors whitespace-nowrap ${
-                      draft.mode === "increase"
-                        ? "bg-emerald-600 text-white border-emerald-600 shadow-2xs"
-                        : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
-                    }`}
-                  >
-                    <Plus size={9} />
-                    <span>Inc</span>
-                  </button>
+                {/* Bottom Full-Width Row: = Set (Super Admin Only) • Unit Select • Check Save Button */}
+                {isSuperAdmin && (
+                  <div className="flex items-center gap-1.5 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => updateRowDraft(product.id, { mode: "set" })}
+                      className="flex-1 h-8 px-3 rounded-lg border text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap bg-[#1170d6] hover:bg-[#0d5eb5] text-white border-[#1170d6] shadow-2xs"
+                    >
+                      <Equal size={13} />
+                      <span>Set</span>
+                    </button>
 
-                  <button
-                    type="button"
-                    onClick={() => updateRowDraft(product.id, { mode: "decrease" })}
-                    className={`flex-1 h-7 px-1 rounded-lg border text-[10.5px] font-medium flex items-center justify-center gap-0.5 cursor-pointer transition-colors whitespace-nowrap ${
-                      draft.mode === "decrease"
-                        ? "bg-rose-600 text-white border-rose-600 shadow-2xs"
-                        : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
-                    }`}
-                  >
-                    <Minus size={9} />
-                    <span>Dec</span>
-                  </button>
+                    <select
+                      value={draft.unit}
+                      onChange={(e) =>
+                        updateRowDraft(product.id, { unit: e.target.value as InputUnit })
+                      }
+                      className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-slate-800 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-[#348bdd] cursor-pointer min-w-[74px] shrink-0"
+                    >
+                      <option value="Tray">Tray</option>
+                      <option value="KG">KG</option>
+                      <option value="piece">piece</option>
+                      <option value="litre">litre</option>
+                    </select>
 
-                  <button
-                    type="button"
-                    onClick={() => updateRowDraft(product.id, { mode: "set" })}
-                    className={`flex-1 h-7 px-1 rounded-lg border text-[10.5px] font-medium flex items-center justify-center gap-0.5 cursor-pointer transition-colors whitespace-nowrap ${
-                      draft.mode === "set"
-                        ? "bg-[#348bdd] text-white border-[#348bdd] shadow-2xs"
-                        : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
-                    }`}
-                  >
-                    <Equal size={9} />
-                    <span>Set</span>
-                  </button>
-
-                  <select
-                    value={draft.unit}
-                    onChange={(e) =>
-                      updateRowDraft(product.id, { unit: e.target.value as InputUnit })
-                    }
-                    className="h-7 px-1 rounded-lg border border-slate-200 bg-white text-slate-800 text-[10.5px] font-medium focus:outline-none focus:ring-1 focus:ring-[#348bdd] cursor-pointer min-w-[52px] shrink-0"
-                  >
-                    <option value="Tray">Tray</option>
-                    <option value="KG">KG</option>
-                    <option value="piece">piece</option>
-                    <option value="litre">litre</option>
-                  </select>
-
-                  <button
-                    type="button"
-                    disabled={savingProductId === product.id || !hasValidChange}
-                    onClick={() => handleSaveCard(product, dayQty)}
-                    className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition-all border ${
-                      hasValidChange
-                        ? "bg-[#348bdd] hover:bg-[#2475c8] border-[#348bdd] text-white shadow-2xs cursor-pointer"
-                        : "bg-[#eff6ff] border-[#dbeafe] text-[#348bdd]/40 cursor-not-allowed"
-                    }`}
-                    title={
-                      hasValidChange
-                        ? `Save entry for ${formatDateDDMMYYYY(effectiveDateStr)}`
-                        : "Enter or step quantity to enable save"
-                    }
-                  >
-                    {savingProductId === product.id ? (
-                      <Loader2 size={11} className="animate-spin" />
-                    ) : (
-                      <Check size={13} />
-                    )}
-                  </button>
-                </div>
+                    <button
+                      type="button"
+                      disabled={savingProductId === product.id || !hasValidChange}
+                      onClick={() => handleSaveCard(product, dayQty)}
+                      className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-all border ${
+                        hasValidChange
+                          ? "bg-[#1170d6] hover:bg-[#0d5eb5] border-[#1170d6] text-white shadow-2xs cursor-pointer"
+                          : "bg-[#eff6ff] border-[#bfdbfe] text-[#1170d6]/70 cursor-not-allowed"
+                      }`}
+                      title={
+                        hasValidChange
+                          ? `Set stock for ${formatDateDDMMYYYY(effectiveDateStr)}`
+                          : "Enter quantity to enable save"
+                      }
+                    >
+                      {savingProductId === product.id ? (
+                        <Loader2 size={13} className="animate-spin" />
+                      ) : (
+                        <Check size={14} />
+                      )}
+                    </button>
+                  </div>
+                )}
 
                 {/* Live Change Preview */}
                 {hasValidChange && resultPreview && (
