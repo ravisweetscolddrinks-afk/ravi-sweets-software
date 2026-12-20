@@ -54,6 +54,8 @@ import {
   ShoppingBag,
   Star,
   ChevronDown,
+  MessageCircle,
+  Send,
 } from "lucide-react";
 import { RoundoffRule, findMatchingRoundoffRule } from "@/types/roundoff";
 import { AdditionalAttachment, UtilityItem } from "@/types/utility";
@@ -273,6 +275,19 @@ export default function PosBillingPage() {
     gstNumber: "",
   });
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+
+  // Post-settlement WhatsApp Invoice Prompt
+  const [whatsappPromptSale, setWhatsappPromptSale] = useState<{
+    billNumber: string;
+    customerName: string;
+    customerPhone: string;
+    amount: string;
+    date: string;
+  } | null>(null);
+  const [waCustomerName, setWaCustomerName] = useState<string>("");
+  const [waPhone, setWaPhone] = useState<string>("");
+  const [isSendingWhatsApp, setIsSendingWhatsApp] = useState<boolean>(false);
+  const [waErrorMsg, setWaErrorMsg] = useState<string>("");
 
   const barcodeInputRef = useRef<HTMLInputElement>(null);
 
@@ -1428,6 +1443,27 @@ export default function PosBillingPage() {
             : undefined,
       });
 
+      // Prepare WhatsApp prompt data before clearing cart
+      const [yyyy, mm, dd] = dateStr.split("-");
+      const formattedWaDate =
+        yyyy && mm && dd ? `${dd}/${mm}/${yyyy}` : dateStr;
+      const settledCustName = currentCustomer?.name || "Customer";
+      const settledCustPhone = currentCustomer?.phone || "";
+      const settledAmountStr = financials.grandTotal.toLocaleString("en-IN", {
+        maximumFractionDigits: 2,
+      });
+
+      setWhatsappPromptSale({
+        billNumber,
+        customerName: settledCustName,
+        customerPhone: settledCustPhone,
+        amount: settledAmountStr,
+        date: formattedWaDate,
+      });
+      setWaCustomerName(settledCustName);
+      setWaPhone(settledCustPhone);
+      setWaErrorMsg("");
+
       // Reset cart
       handleClearCart();
     } catch (err: any) {
@@ -1436,6 +1472,64 @@ export default function PosBillingPage() {
     } finally {
       setIsSubmitting(false);
     }
+  };
+
+  const handleSendWhatsAppInvoice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!whatsappPromptSale) return;
+    if (!waPhone.trim()) {
+      setWaErrorMsg("Please enter customer WhatsApp mobile number.");
+      return;
+    }
+
+    setIsSendingWhatsApp(true);
+    setWaErrorMsg("");
+    try {
+      const res = await fetch("/api/whatsapp/send-invoice", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          phone: waPhone.trim(),
+          customerName: waCustomerName.trim() || "Customer",
+          billNumber: whatsappPromptSale.billNumber,
+          amount: whatsappPromptSale.amount,
+          date: whatsappPromptSale.date,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.error || "Failed to send WhatsApp message.");
+      }
+
+      showToast(
+        `✓ WhatsApp invoice sent to ${waPhone.trim()}!`,
+        "success"
+      );
+      setWhatsappPromptSale(null);
+    } catch (err: any) {
+      const msg = err?.message || "Failed to send WhatsApp message.";
+      setWaErrorMsg(msg);
+      showToast(msg, "error");
+    } finally {
+      setIsSendingWhatsApp(false);
+    }
+  };
+
+  const handleOpenWhatsAppFallback = () => {
+    if (!whatsappPromptSale) return;
+    const digits = waPhone.replace(/\D/g, "");
+    const cleanPhone =
+      digits.length === 10
+        ? `91${digits}`
+        : digits.length === 11 && digits.startsWith("0")
+        ? `91${digits.slice(1)}`
+        : digits;
+    const invoiceUrl = `https://software.ravisweets.in/customers/invoices/${whatsappPromptSale.billNumber}`;
+    const text = `🧾 Your Invoice Is Ready!\n\nHello ${waCustomerName.trim() || "Customer"} 👋\n\nThank you for your purchase! Your invoice has been generated successfully.\n\n📋 Invoice: #${whatsappPromptSale.billNumber}\n💰 Amount: ₹${whatsappPromptSale.amount}\n📅 Date: ${whatsappPromptSale.date}\n\nView your invoice:\n${invoiceUrl}\n\nThank you for choosing us! 🙏`;
+    const waUrl = cleanPhone
+      ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(text)}`
+      : `https://wa.me/?text=${encodeURIComponent(text)}`;
+    window.open(waUrl, "_blank", "noopener,noreferrer");
   };
 
   // --- 5. Quick Add Customer ---
@@ -3245,6 +3339,126 @@ export default function PosBillingPage() {
                   className="px-4 py-1.5 text-xs font-semibold text-white bg-[#348bdd] hover:bg-[#2c77be] rounded-lg shadow-2xs cursor-pointer"
                 >
                   {editingAttachmentId ? "Save Changes" : "Add Attachment"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Post-Settlement WhatsApp Invoice Prompt Modal */}
+      {whatsappPromptSale && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 backdrop-blur-[1px] p-4">
+          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+            <div className="px-5 py-3.5 bg-emerald-50 border-b border-emerald-200/80 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                  <MessageCircle size={16} />
+                </div>
+                <div>
+                  <h3 className="text-sm font-medium text-slate-900">
+                    Send WhatsApp Invoice?
+                  </h3>
+                  <p className="text-[11px] text-emerald-700 font-mono">
+                    Bill #{whatsappPromptSale.billNumber} • ₹{whatsappPromptSale.amount}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setWhatsappPromptSale(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-white/70 cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <form onSubmit={handleSendWhatsAppInvoice} className="p-5 space-y-3.5">
+              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/80 text-xs text-slate-600 space-y-1">
+                <div className="flex justify-between">
+                  <span>Invoice:</span>
+                  <strong className="font-mono text-slate-900">
+                    #{whatsappPromptSale.billNumber}
+                  </strong>
+                </div>
+                <div className="flex justify-between">
+                  <span>Amount:</span>
+                  <strong className="font-mono text-slate-900">
+                    ₹{whatsappPromptSale.amount}
+                  </strong>
+                </div>
+                <div className="flex justify-between">
+                  <span>Date:</span>
+                  <strong className="font-mono text-slate-900">
+                    {whatsappPromptSale.date}
+                  </strong>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Customer Name
+                </label>
+                <input
+                  type="text"
+                  value={waCustomerName}
+                  onChange={(e) => setWaCustomerName(e.target.value)}
+                  placeholder="Customer name"
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-emerald-600"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  WhatsApp Mobile Number <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  type="tel"
+                  value={waPhone}
+                  onChange={(e) => setWaPhone(e.target.value)}
+                  placeholder="10-digit mobile number"
+                  autoFocus
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 font-mono text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-emerald-600"
+                />
+              </div>
+
+              {waErrorMsg && (
+                <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-[11px] space-y-1.5">
+                  <p>{waErrorMsg}</p>
+                  <button
+                    type="button"
+                    onClick={handleOpenWhatsAppFallback}
+                    className="underline font-medium text-rose-800 cursor-pointer"
+                  >
+                    Open in WhatsApp Web instead
+                  </button>
+                </div>
+              )}
+
+              <div className="pt-1 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setWhatsappPromptSale(null)}
+                  className="px-3.5 py-2 rounded-lg border border-slate-200 text-xs font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
+                >
+                  Skip
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSendingWhatsApp}
+                  className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium flex items-center gap-1.5 shadow-2xs cursor-pointer disabled:opacity-50"
+                >
+                  {isSendingWhatsApp ? (
+                    <>
+                      <Loader2 size={13} className="animate-spin" />
+                      <span>Sending...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Send size={13} />
+                      <span>Send WhatsApp</span>
+                    </>
+                  )}
                 </button>
               </div>
             </form>

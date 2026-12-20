@@ -1,5 +1,5 @@
 // Ravi Sweets PWA Service Worker with Auto-Update Mechanism
-const CACHE_NAME = 'ravi-sweets-cache-v1';
+const CACHE_NAME = 'ravi-sweets-cache-v2';
 
 // Assets to precache immediately on install
 const PRECACHE_ASSETS = [
@@ -53,12 +53,16 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Navigation requests (HTML pages): Always try Network first so updates appear immediately
-  if (request.mode === 'navigate') {
+  // Navigation requests, Next.js RSC/JS/CSS chunks, and APIs: Network-first so UI updates appear immediately
+  const isStaticMedia =
+    /\.(png|jpg|jpeg|webp|svg|ico|woff2?|ttf)$/i.test(url.pathname) ||
+    url.pathname === '/manifest.json';
+
+  if (request.mode === 'navigate' || !isStaticMedia || url.pathname.startsWith('/_next/') || url.searchParams.has('_rsc')) {
     event.respondWith(
       fetch(request)
         .then((networkResponse) => {
-          if (networkResponse.status === 200) {
+          if (networkResponse.status === 200 && request.mode === 'navigate') {
             const clone = networkResponse.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
           }
@@ -66,14 +70,14 @@ self.addEventListener('fetch', (event) => {
         })
         .catch(() => {
           return caches.match(request).then((cached) => {
-            return cached || caches.match('/');
+            return cached || (request.mode === 'navigate' ? caches.match('/') : undefined);
           });
         })
     );
     return;
   }
 
-  // Static Assets (_next/static, images, fonts, logo)
+  // Static Media Assets (images, fonts, icons)
   event.respondWith(
     caches.match(request).then((cachedResponse) => {
       const fetchPromise = fetch(request)

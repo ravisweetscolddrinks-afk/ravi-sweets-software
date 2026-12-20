@@ -17,13 +17,15 @@ export default function AuthGuard({ children }: AuthGuardProps) {
   const router = useRouter();
   const [mounted, setMounted] = useState(false);
 
+  const isPublicInvoicePage = pathname?.startsWith("/customers/invoices/") ?? false;
+
   useEffect(() => {
     setMounted(true);
   }, []);
 
   // Route protection redirect checks
   useEffect(() => {
-    if (isLoading || !mounted) return;
+    if (isLoading || !mounted || isPublicInvoicePage) return;
 
     if (!isAuthenticated) {
       if (pathname !== "/login") {
@@ -34,7 +36,12 @@ export default function AuthGuard({ children }: AuthGuardProps) {
         router.replace(getDefaultHomePath());
       }
     }
-  }, [isAuthenticated, isLoading, pathname, mounted, router, getDefaultHomePath]);
+  }, [isAuthenticated, isLoading, pathname, mounted, router, getDefaultHomePath, isPublicInvoicePage]);
+
+  // Public customer invoice route: no authentication required
+  if (isPublicInvoicePage) {
+    return <>{children}</>;
+  }
 
   // Loading State
   if (isLoading || !mounted) {

@@ -8,6 +8,7 @@ import {
   where,
   onSnapshot,
   doc,
+  setDoc,
   writeBatch,
   serverTimestamp,
 } from "firebase/firestore";
@@ -36,6 +37,7 @@ import {
   ChevronRight,
   Equal,
   ShieldCheck,
+  StickyNote,
 } from "lucide-react";
 
 interface StoreOption {
@@ -181,6 +183,12 @@ export default function StoreStockEntryPage() {
   const [savingProductId, setSavingProductId] = useState<string | null>(null);
   const [isSavingAll, setIsSavingAll] = useState<boolean>(false);
 
+  // Daily Note State (separate per store + date)
+  const [dailyNoteText, setDailyNoteText] = useState<string>("");
+  const [savedDailyNote, setSavedDailyNote] = useState<string>("");
+  const [dailyNoteUpdatedBy, setDailyNoteUpdatedBy] = useState<string>("");
+  const [isSavingNote, setIsSavingNote] = useState<boolean>(false);
+
   // 1. Subscribe to Stores & Products
   useEffect(() => {
     setIsLoading(true);
@@ -270,6 +278,84 @@ export default function StoreStockEntryPage() {
     setRowDrafts({});
     setApplyAllQtyInput("");
   }, [effectiveDateStr, selectedStoreId]);
+
+  // 3. Subscribe strictly to daily note for the selected store + date
+  useEffect(() => {
+    if (!selectedStoreId || !effectiveDateStr) {
+      setDailyNoteText("");
+      setSavedDailyNote("");
+      setDailyNoteUpdatedBy("");
+      return;
+    }
+
+    const noteDocRef = doc(
+      db,
+      "store_stock_daily_notes",
+      `${selectedStoreId}_${effectiveDateStr}`
+    );
+
+    const unsubNote = onSnapshot(
+      noteDocRef,
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data();
+          const noteVal = typeof data.note === "string" ? data.note : "";
+          setDailyNoteText(noteVal);
+          setSavedDailyNote(noteVal);
+          setDailyNoteUpdatedBy(data.updatedBy || "");
+        } else {
+          setDailyNoteText("");
+          setSavedDailyNote("");
+          setDailyNoteUpdatedBy("");
+        }
+      },
+      (err) => console.warn("Daily note listener error:", err)
+    );
+
+    return () => unsubNote();
+  }, [selectedStoreId, effectiveDateStr]);
+
+  const handleSaveDailyNote = async () => {
+    if (!selectedStoreId || !effectiveDateStr) return;
+    if (effectiveDateStr !== todayStr && !isSuperAdmin) {
+      showToast("Only Super Admin can edit notes for previous dates.", "error");
+      return;
+    }
+
+    setIsSavingNote(true);
+    const editorLabel = isSuperAdmin
+      ? currentUser?.displayName || "Super Admin"
+      : currentUser?.role === "staff"
+      ? currentUser.name
+      : "Counter";
+
+    try {
+      const noteDocId = `${selectedStoreId}_${effectiveDateStr}`;
+      await setDoc(
+        doc(db, "store_stock_daily_notes", noteDocId),
+        {
+          storeId: selectedStoreId,
+          storeName: currentStore?.name || "Store",
+          date: effectiveDateStr,
+          month: effectiveDateStr.slice(0, 7),
+          note: dailyNoteText.trim(),
+          updatedBy: editorLabel,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      setSavedDailyNote(dailyNoteText.trim());
+      setDailyNoteText(dailyNoteText.trim());
+      showToast(
+        `✓ Saved note for ${formatDateDDMMYYYY(effectiveDateStr)}`,
+        "success"
+      );
+    } catch (err: any) {
+      showToast("Error saving note: " + err.message, "error");
+    } finally {
+      setIsSavingNote(false);
+    }
+  };
 
   const currentStore = useMemo(() => {
     return stores.find((s) => s.id === selectedStoreId) || stores[0];
@@ -537,7 +623,7 @@ export default function StoreStockEntryPage() {
     return { nextNativeQty, nextKg, inputKg };
   };
 
-  // Draft helpers (Tray selected by default, Set mode only)
+  // Draft helpers (Tray selected by default, Set mode by default)
   const getDraftForRow = useCallback(
     (productId: string): RowDraft => {
       return (
@@ -564,7 +650,6 @@ export default function StoreStockEntryPage() {
           [productId]: {
             ...current,
             ...patch,
-            mode: "set",
           },
         };
       });
@@ -580,14 +665,23 @@ export default function StoreStockEntryPage() {
           quantity: "",
           unit: globalBulkUnit || "Tray",
         };
-        const base = current.quantity === "" ? 0 : Number(current.quantity) || 0;
-        const delta = action === "increase" ? 1 : -1;
-        const nextVal = Math.max(0, Number((base + delta).toFixed(2)));
+        if (current.mode !== action || current.quantity === "") {
+          return {
+            ...prev,
+            [productId]: {
+              ...current,
+              mode: action,
+              quantity: "1",
+            },
+          };
+        }
+        const base = Number(current.quantity) || 0;
+        const nextVal = Number((base + 1).toFixed(2));
         return {
           ...prev,
           [productId]: {
             ...current,
-            mode: "set",
+            mode: action,
             quantity: String(nextVal),
           },
         };
@@ -989,6 +1083,64 @@ export default function StoreStockEntryPage() {
         </div>
       </div>
 
+      {/* 1.5 Daily Notes (Separate for every day & store) */}
+      <div className="bg-white border border-slate-200/90 rounded-xl px-3 py-2 shadow-2xs flex flex-col sm:flex-row sm:items-center gap-2 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
+          <div className="w-7 h-7 rounded-lg bg-amber-50 border border-amber-200/80 text-amber-700 flex items-center justify-center shrink-0">
+            <StickyNote size={14} />
+          </div>
+          <div className="flex flex-col">
+            <span className="text-xs font-medium text-slate-800 leading-tight">
+              Daily Note ({formatDateDDMMYYYY(effectiveDateStr)})
+            </span>
+            {dailyNoteUpdatedBy && savedDailyNote && (
+              <span className="text-[10px] text-slate-400 font-mono leading-tight">
+                By {dailyNoteUpdatedBy}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 flex-1 min-w-0">
+          <input
+            type="text"
+            value={dailyNoteText}
+            onChange={(e) => setDailyNoteText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && dailyNoteText.trim() !== savedDailyNote) {
+                e.preventDefault();
+                handleSaveDailyNote();
+              }
+            }}
+            placeholder={`Add note for ${formatDateDDMMYYYY(effectiveDateStr)} (e.g. festival demand, wastage, special order)...`}
+            className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-slate-200 bg-slate-50/60 focus:bg-white text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-[#348bdd]"
+          />
+
+          <button
+            type="button"
+            disabled={isSavingNote || dailyNoteText.trim() === savedDailyNote}
+            onClick={handleSaveDailyNote}
+            className={`h-8 px-3 rounded-lg text-xs font-medium flex items-center gap-1.5 shrink-0 transition-all border ${
+              dailyNoteText.trim() !== savedDailyNote
+                ? "bg-[#1170d6] hover:bg-[#0d5eb5] border-[#1170d6] text-white shadow-2xs cursor-pointer"
+                : "bg-slate-50 border-slate-200 text-slate-400 cursor-not-allowed"
+            }`}
+          >
+            {isSavingNote ? (
+              <>
+                <Loader2 size={12} className="animate-spin" />
+                <span>Saving...</span>
+              </>
+            ) : (
+              <>
+                <Check size={13} />
+                <span>{savedDailyNote && dailyNoteText.trim() === savedDailyNote ? "Saved" : "Save Note"}</span>
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+
       {/* 2. Search, Category Filter & Edit All Bulk Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2.5 shrink-0">
         <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
@@ -1291,8 +1443,12 @@ export default function StoreStockEntryPage() {
                         <button
                           type="button"
                           onClick={() => handleStepRowQty(product.id, "decrease")}
-                          className="w-8 h-7 rounded-lg border flex items-center justify-center cursor-pointer transition-colors bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-600 shrink-0"
-                          title="Decrease quantity by 1"
+                          className={`w-8 h-7 rounded-lg border flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
+                            draft.mode === "decrease" && draft.quantity !== ""
+                              ? "bg-rose-600 border-rose-600 text-white"
+                              : "bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-600"
+                          }`}
+                          title="Decrease stock (starts from 1)"
                         >
                           <Minus size={12} />
                         </button>
@@ -1319,8 +1475,12 @@ export default function StoreStockEntryPage() {
                         <button
                           type="button"
                           onClick={() => handleStepRowQty(product.id, "increase")}
-                          className="w-8 h-7 rounded-lg border flex items-center justify-center cursor-pointer transition-colors bg-emerald-50 hover:bg-emerald-100 border-emerald-200 text-emerald-600 shrink-0"
-                          title="Increase quantity by 1"
+                          className={`w-8 h-7 rounded-lg border flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
+                            draft.mode === "increase" && draft.quantity !== ""
+                              ? "bg-emerald-600 border-emerald-600 text-white"
+                              : "bg-emerald-50 hover:bg-emerald-100 border-emerald-200 text-emerald-600"
+                          }`}
+                          title="Increase stock (starts from 1)"
                         >
                           <Plus size={12} />
                         </button>
@@ -1334,8 +1494,23 @@ export default function StoreStockEntryPage() {
                   <div className="flex items-center gap-1.5 pt-0.5">
                     <button
                       type="button"
-                      onClick={() => updateRowDraft(product.id, { mode: "set" })}
-                      className="flex-1 h-8 px-3 rounded-lg border text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap bg-[#1170d6] hover:bg-[#0d5eb5] text-white border-[#1170d6] shadow-2xs"
+                      onClick={() => {
+                        if (draft.mode !== "set") {
+                          updateRowDraft(product.id, { mode: "set" });
+                        } else if (hasValidChange) {
+                          handleSaveCard(product, dayQty);
+                        }
+                      }}
+                      className={`flex-1 h-8 px-3 rounded-lg border text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+                        draft.mode === "set"
+                          ? "bg-[#1170d6] hover:bg-[#0d5eb5] text-white border-[#1170d6] shadow-2xs"
+                          : "bg-white hover:bg-[#eff6ff] text-[#1170d6] border-[#bfdbfe]"
+                      }`}
+                      title={
+                        draft.mode === "set" && hasValidChange
+                          ? `Set stock to ${draft.quantity} ${draft.unit}`
+                          : "Switch to Set mode"
+                      }
                     >
                       <Equal size={13} />
                       <span>Set</span>

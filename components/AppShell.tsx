@@ -16,6 +16,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const isLoginPage = pathname === "/login";
+  const isPublicInvoicePage = pathname?.startsWith("/customers/invoices/") ?? false;
 
   React.useEffect(() => {
     try {
@@ -68,7 +69,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         <ToastProvider>
           <PrinterProvider>
             <AuthGuard>
-              {isLoginPage ? (
+              {isLoginPage || isPublicInvoicePage ? (
                 <main className="min-h-screen w-full">
                   {children}
                 </main>
