@@ -1355,7 +1355,7 @@ export default function StoreStockEntryPage() {
             return (
               <div
                 key={product.id}
-                className={`perf-card-item rounded-2xl border bg-white p-2.5 shadow-2xs transition-colors flex flex-col gap-2 ${
+                className={`rounded-2xl border bg-white p-2.5 shadow-2xs transition-colors flex flex-col gap-2 ${
                   hasValidChange
                     ? "border-[#348bdd]/60 ring-1 ring-[#348bdd]/15"
                     : "border-slate-200/90 hover:border-slate-300"
@@ -1364,7 +1364,7 @@ export default function StoreStockEntryPage() {
                 {/* Top Section: Left Square Image + Right Product Info & Stepper */}
                 <div className="flex items-stretch gap-2.5 min-w-0">
                   {/* Left Side: Large Square Product Image */}
-                  <div className="w-28 sm:w-32 aspect-square rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-center overflow-hidden shrink-0 shadow-2xs self-center">
+                  <div className="w-24 sm:w-28 aspect-square rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-center overflow-hidden shrink-0 shadow-2xs self-center">
                     {product.imageUrl ? (
                       <img
                         src={getOptimizedImageUrl(product.imageUrl, 256)}
@@ -1439,11 +1439,11 @@ export default function StoreStockEntryPage() {
 
                     {/* Row 4: Qty Stepper (Super Admin Only) */}
                     {isSuperAdmin && (
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1 sm:gap-1.5">
                         <button
                           type="button"
                           onClick={() => handleStepRowQty(product.id, "decrease")}
-                          className={`w-8 h-7 rounded-lg border flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
+                          className={`w-7 sm:w-8 h-7 rounded-lg border flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
                             draft.mode === "decrease" && draft.quantity !== ""
                               ? "bg-rose-600 border-rose-600 text-white"
                               : "bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-600"
@@ -1469,13 +1469,13 @@ export default function StoreStockEntryPage() {
                               handleSaveCard(product, dayQty);
                             }
                           }}
-                          className="flex-1 min-w-0 h-7 px-1 rounded-lg border border-slate-200 bg-white text-center font-mono text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-[#348bdd]"
+                          className="flex-1 min-w-[36px] h-7 px-1 rounded-lg border border-slate-200 bg-white text-center font-mono text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-[#348bdd]"
                         />
 
                         <button
                           type="button"
                           onClick={() => handleStepRowQty(product.id, "increase")}
-                          className={`w-8 h-7 rounded-lg border flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
+                          className={`w-7 sm:w-8 h-7 rounded-lg border flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
                             draft.mode === "increase" && draft.quantity !== ""
                               ? "bg-emerald-600 border-emerald-600 text-white"
                               : "bg-emerald-50 hover:bg-emerald-100 border-emerald-200 text-emerald-600"

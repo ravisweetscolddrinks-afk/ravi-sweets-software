@@ -64,11 +64,12 @@ export function PWAProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (typeof window === "undefined" || !("serviceWorker" in navigator)) return;
 
-    // Register service worker
+    // Register service worker (bypass HTTP cache for sw.js itself)
     navigator.serviceWorker
-      .register("/sw.js")
+      .register("/sw.js", { updateViaCache: "none" })
       .then((registration) => {
         setSwRegistration(registration);
+        registration.update().catch(() => {});
 
         // Check for updates periodically every 15 minutes
         const intervalId = setInterval(() => {

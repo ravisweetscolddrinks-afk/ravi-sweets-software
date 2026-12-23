@@ -1,5 +1,5 @@
 // Ravi Sweets PWA Service Worker with Auto-Update Mechanism
-const CACHE_NAME = 'ravi-sweets-cache-v2';
+const CACHE_NAME = 'ravi-sweets-cache-v3';
 
 // Assets to precache immediately on install
 const PRECACHE_ASSETS = [
@@ -53,14 +53,23 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Navigation requests, Next.js RSC/JS/CSS chunks, and APIs: Network-first so UI updates appear immediately
+  // Let Next.js handle JS/CSS chunks, RSC payloads, and API routes directly without SW caching
+  if (
+    url.pathname.startsWith('/_next/') ||
+    url.pathname.startsWith('/api/') ||
+    url.searchParams.has('_rsc')
+  ) {
+    return;
+  }
+
+  // Navigation requests: Network-first with no-store so UI updates appear immediately
   const isStaticMedia =
     /\.(png|jpg|jpeg|webp|svg|ico|woff2?|ttf)$/i.test(url.pathname) ||
     url.pathname === '/manifest.json';
 
-  if (request.mode === 'navigate' || !isStaticMedia || url.pathname.startsWith('/_next/') || url.searchParams.has('_rsc')) {
+  if (request.mode === 'navigate' || !isStaticMedia) {
     event.respondWith(
-      fetch(request)
+      fetch(request, { cache: 'no-store' })
         .then((networkResponse) => {
           if (networkResponse.status === 200 && request.mode === 'navigate') {
             const clone = networkResponse.clone();
